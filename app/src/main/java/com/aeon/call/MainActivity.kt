@@ -1,4 +1,4 @@
-package com.extdial.scanner
+package com.aeon.call
 
 import android.Manifest
 import android.content.Context
@@ -23,9 +23,9 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
-import com.extdial.scanner.NumberParser.DialMode
-import com.extdial.scanner.NumberParser.ParsedNumber
-import com.extdial.scanner.databinding.ActivityMainBinding
+import com.aeon.call.NumberParser.DialMode
+import com.aeon.call.NumberParser.ParsedNumber
+import com.aeon.call.databinding.ActivityMainBinding
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer

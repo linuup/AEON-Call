@@ -1,2 +1,2 @@
 # Keep ML Kit and app classes intact
--keep class com.extdial.scanner.** { *; }
+-keep class com.aeon.call.** { *; }

@@ -17,7 +17,7 @@
         app:layout_constraintTop_toTopOf="parent" />
 
     <!-- 中间横条扫描框遮罩 -->
-    <com.extdial.scanner.ScanOverlayView
+    <com.aeon.call.ScanOverlayView
         android:id="@+id/scanOverlay"
         android:layout_width="0dp"
         android:layout_height="0dp"

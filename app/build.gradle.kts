@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.extdial.scanner"
+    namespace = "com.aeon.call"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.extdial.scanner"
+        applicationId = "com.aeon.call"
         minSdk = 24
         targetSdk = 34
         versionCode = 1

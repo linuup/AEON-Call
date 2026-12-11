@@ -1,4 +1,4 @@
-package com.extdial.scanner
+package com.aeon.call
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
