@@ -41,7 +41,7 @@
                 android:fontFamily="monospace"
                 android:paddingHorizontal="6dp"
                 android:paddingVertical="2dp"
-                android:textColor="#F9A8D4"
+                android:textColor="@color/aeon_magenta"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>

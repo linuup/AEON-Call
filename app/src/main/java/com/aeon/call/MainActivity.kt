@@ -64,6 +64,8 @@ class MainActivity : AppCompatActivity() {
         private const val ANALYZE_INTERVAL_MS = 150L
         // 诊断提示刷新防抖间隔（毫秒），防止画面微动导致文字频繁闪烁
         private const val DIAGNOSTIC_UPDATE_INTERVAL_MS = 500L
+        // 普通手机号（无分机）必须稳定持续的最短时间（毫秒），给分机号绝对优先权
+        private const val PLAIN_PHONE_CONFIRM_MS = 1100L
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -85,7 +87,9 @@ class MainActivity : AppCompatActivity() {
 
     private var lastCandidate: ParsedNumber? = null
     private var consecutiveHits = 0
+    private var plainPhoneFirstSeenMs = 0L
     private var lockedNumber: ParsedNumber? = null
+    private var fallbackDialCandidate: ParsedNumber? = null
     private var isLockedDuplicate = false
     private var lockedDuplicateAgoText: String? = null
     private var currentDiagnostic: String? = null
@@ -208,7 +212,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnDial.setOnClickListener {
-            lockedNumber?.let { dialNumber(it) }
+            val target = lockedNumber ?: fallbackDialCandidate
+            if (target != null) {
+                dialNumber(target)
+            }
         }
     }
 
@@ -464,24 +471,27 @@ class MainActivity : AppCompatActivity() {
 
                 val config = extConfig
                 val roiOutcome = NumberParser.analyze(roiText, config)
-                val finalOutcome = when (roiOutcome) {
-                    is ParseOutcome.Success -> roiOutcome
-                    else -> {
-                        val fullOutcome = NumberParser.analyze(visionText.text, config)
-                        if (fullOutcome is ParseOutcome.Success) {
-                            fullOutcome
-                        } else if (roiOutcome is ParseOutcome.Diagnostic) {
-                            roiOutcome
-                        } else {
-                            fullOutcome
-                        }
-                    }
+                val fullOutcome = NumberParser.analyze(visionText.text, config)
+
+                // 严格优先分机号：无论在扫描框还是全图，只要识别到完整分机号就优先采用
+                val finalOutcome = when {
+                    roiOutcome is ParseOutcome.Success && roiOutcome.number.hasExtension -> roiOutcome
+                    fullOutcome is ParseOutcome.Success && fullOutcome.number.hasExtension -> fullOutcome
+                    roiOutcome is ParseOutcome.Diagnostic && roiOutcome.fallbackCandidate?.hasExtension == true -> roiOutcome
+                    fullOutcome is ParseOutcome.Diagnostic && fullOutcome.fallbackCandidate?.hasExtension == true -> fullOutcome
+                    roiOutcome is ParseOutcome.Success -> roiOutcome
+                    fullOutcome is ParseOutcome.Success -> fullOutcome
+                    roiOutcome is ParseOutcome.Diagnostic -> roiOutcome
+                    else -> fullOutcome
                 }
 
                 when (finalOutcome) {
                     is ParseOutcome.Success -> onCandidateDetected(finalOutcome.number)
-                    is ParseOutcome.Diagnostic -> onDiagnosticHint(finalOutcome.reason)
-                    is ParseOutcome.Empty -> onDiagnosticHint(null)
+                    is ParseOutcome.Diagnostic -> onDiagnosticHint(
+                        reason = finalOutcome.reason,
+                        fallback = finalOutcome.fallbackCandidate
+                    )
+                    is ParseOutcome.Empty -> onDiagnosticHint(reason = null, fallback = null)
                 }
             }
             .addOnCompleteListener {
@@ -489,14 +499,19 @@ class MainActivity : AppCompatActivity() {
             }
     }
 
-    private fun onDiagnosticHint(reason: String?) {
+    private fun onDiagnosticHint(reason: String?, fallback: ParsedNumber?) {
         if (isLocked) return
         val now = System.currentTimeMillis()
-        if (now - lastDiagnosticTimeMs < DIAGNOSTIC_UPDATE_INTERVAL_MS) return
-        if (reason == currentDiagnostic) return
+        if (now - lastDiagnosticTimeMs < DIAGNOSTIC_UPDATE_INTERVAL_MS &&
+            fallback == fallbackDialCandidate
+        ) {
+            return
+        }
+        if (reason == currentDiagnostic && fallback == fallbackDialCandidate) return
 
         lastDiagnosticTimeMs = now
         currentDiagnostic = reason
+        fallbackDialCandidate = fallback
         runOnUiThread {
             if (!isLocked) {
                 updateResultUi()
@@ -505,19 +520,32 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onCandidateDetected(candidate: ParsedNumber) {
+        val now = System.currentTimeMillis()
         if (candidate == lastCandidate) {
             consecutiveHits++
         } else {
             lastCandidate = candidate
             consecutiveHits = 1
+            plainPhoneFirstSeenMs = if (!candidate.hasExtension) now else 0L
         }
 
-        // 带分机号 2 帧即锁定；普通手机号 3 帧锁定，避免分机号刚进视野就被当普通号拨出
-        val requiredHits = if (candidate.hasExtension) 2 else 3
+        // 带分机号 2 帧即锁定；普通手机号需持续稳定 1.1 秒且至少 5 帧无分机号才自动锁定
+        val readyToLock = if (candidate.hasExtension) {
+            consecutiveHits >= 2
+        } else {
+            fallbackDialCandidate = candidate
+            if (now - lastDiagnosticTimeMs >= 300L) {
+                lastDiagnosticTimeMs = now
+                currentDiagnostic = "已识别主号 ${candidate.phone}，等待确认有无分机（可直接点拨打）"
+                runOnUiThread { if (!isLocked) updateResultUi() }
+            }
+            consecutiveHits >= 5 && (now - plainPhoneFirstSeenMs) >= PLAIN_PHONE_CONFIRM_MS
+        }
 
-        if (consecutiveHits >= requiredHits && !isLocked) {
+        if (readyToLock && !isLocked) {
             isLocked = true
             lockedNumber = candidate
+            fallbackDialCandidate = null
             currentDiagnostic = null
 
             val now = System.currentTimeMillis()
@@ -573,18 +601,30 @@ class MainActivity : AppCompatActivity() {
     private fun updateResultUi() {
         val number = lockedNumber
         if (number == null) {
-            binding.tvStatusLabel.text = "实时离线识别"
-            binding.tvStatusLabel.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-            binding.tvResultPhone.setText(R.string.status_scanning)
-            binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
-            binding.tvResultExt.visibility = View.GONE
+            val fallback = fallbackDialCandidate
+            binding.tvStatusLabel.text = if (fallback != null) "候选号码（可手动拨打）" else "实时离线识别"
+            binding.tvStatusLabel.setTextColor(
+                if (fallback != null) ContextCompat.getColor(this, R.color.status_warning)
+                else ContextCompat.getColor(this, R.color.text_secondary)
+            )
+            if (fallback != null) {
+                binding.tvResultPhone.text = fallback.phone
+                binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+                binding.tvResultExt.text = fallback.badgeText()
+                binding.tvResultExt.visibility = View.VISIBLE
+                binding.btnDial.isEnabled = true
+            } else {
+                binding.tvResultPhone.setText(R.string.status_scanning)
+                binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+                binding.tvResultExt.visibility = View.GONE
+                binding.btnDial.isEnabled = false
+            }
             binding.btnRescan.visibility = View.GONE
-            binding.btnDial.isEnabled = false
 
             val diag = currentDiagnostic
             if (diag != null) {
                 binding.tvDialPreview.text = "分析：$diag"
-                binding.tvDialPreview.setTextColor(Color.parseColor("#F59E0B"))
+                binding.tvDialPreview.setTextColor(ContextCompat.getColor(this, R.color.status_warning))
                 binding.tvDialPreview.visibility = View.VISIBLE
             } else {
                 binding.tvDialPreview.visibility = View.GONE
@@ -597,8 +637,8 @@ class MainActivity : AppCompatActivity() {
             if (isLockedDuplicate) {
                 val ago = lockedDuplicateAgoText ?: "刚刚"
                 binding.tvStatusLabel.text = "⚠ 短时间重复识别（${ago}已拨打）"
-                binding.tvStatusLabel.setTextColor(Color.parseColor("#F59E0B"))
-                binding.tvResultPhone.setTextColor(Color.parseColor("#F59E0B"))
+                binding.tvStatusLabel.setTextColor(ContextCompat.getColor(this, R.color.status_warning))
+                binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.status_warning))
                 binding.tvDialPreview.text = "实际拨号：${number.dialReadable(currentMode)}"
                 binding.tvDialPreview.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
             } else {
@@ -618,11 +658,13 @@ class MainActivity : AppCompatActivity() {
     private fun resetScan(bufferMs: Long = 0L) {
         isLocked = false
         lockedNumber = null
+        fallbackDialCandidate = null
         isLockedDuplicate = false
         lockedDuplicateAgoText = null
         currentDiagnostic = null
         lastCandidate = null
         consecutiveHits = 0
+        plainPhoneFirstSeenMs = 0L
         scanPausedUntilMs = if (bufferMs > 0L) System.currentTimeMillis() + bufferMs else 0L
         binding.scanOverlay.setState(ScanState.SCANNING)
         updateResultUi()
@@ -639,12 +681,17 @@ class MainActivity : AppCompatActivity() {
             Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
 
-        val action = if (hasCallPermission) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val primaryAction = if (hasCallPermission) Intent.ACTION_CALL else Intent.ACTION_DIAL
         try {
-            startActivity(Intent(action, uri))
-        } catch (e: Exception) {
-            justDialed = false
-            Toast.makeText(this, "拨号失败：${e.localizedMessage}", Toast.LENGTH_LONG).show()
+            startActivity(Intent(primaryAction, uri))
+        } catch (_: Exception) {
+            // 如果直接呼出被系统权限策略拦截，自动降级为拉起系统拨号盘，确保一定能拨打
+            try {
+                startActivity(Intent(Intent.ACTION_DIAL, uri))
+            } catch (e: Exception) {
+                justDialed = false
+                Toast.makeText(this, "拨号失败：${e.localizedMessage}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 

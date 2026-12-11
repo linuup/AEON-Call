@@ -2,13 +2,14 @@
 <resources>
     <color name="ic_launcher_background">#FFFFFF</color>
     <color name="aeon_magenta">#B5007D</color>
-    <color name="aeon_magenta_light">#E11D9E</color>
-    <color name="aeon_magenta_surface">#26B5007D</color>
-    <color name="surface_dark">#0F141E</color>
-    <color name="surface_card">#182030</color>
-    <color name="surface_card_stroke">#2A3548</color>
-    <color name="text_primary">#F8FAFC</color>
-    <color name="text_secondary">#94A3B8</color>
-    <color name="status_green">#22C55E</color>
-    <color name="status_warning">#F59E0B</color>
+    <color name="aeon_magenta_light">#D91A96</color>
+    <color name="aeon_magenta_surface">#16B5007D</color>
+    <color name="surface_dark">#FFFFFF</color>
+    <color name="surface_card">#F8FAFC</color>
+    <color name="surface_card_stroke">#E2E8F0</color>
+    <color name="surface_button_tonal">#F1F5F9</color>
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#64748B</color>
+    <color name="status_green">#16A34A</color>
+    <color name="status_warning">#D97706</color>
 </resources>

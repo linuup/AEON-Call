@@ -3,6 +3,7 @@ package com.aeon.call
 import com.aeon.call.NumberParser.ExtConfig
 import com.aeon.call.NumberParser.ParseOutcome
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +21,32 @@ class NumberParserTest {
     }
 
     @Test
+    fun parseAutoDigitsPrioritizesExtensionOverPlainPhone() {
+        val config = ExtConfig(digits = 0, appendHash = true)
+        val res1 = NumberParser.parse("13800138000 1234", config)
+        assertEquals(NumberParser.ParsedNumber("13800138000", "1234", true), res1)
+
+        val res2 = NumberParser.parse("13800138000 专 567#", config)
+        assertEquals(NumberParser.ParsedNumber("13800138000", "567", true), res2)
+    }
+
+    @Test
+    fun parsePhoneWithChinesePeriodProvidesDialableFallback() {
+        val outcome = NumberParser.analyze("13800138000。", ExtConfig(digits = 3, appendHash = true))
+        assertTrue(outcome is ParseOutcome.Diagnostic)
+        val fallback = (outcome as ParseOutcome.Diagnostic).fallbackCandidate
+        assertNotNull(fallback)
+        assertEquals("13800138000", fallback?.phone)
+        assertEquals("tel:13800138000", fallback?.toTelUriString(NumberParser.DialMode.AUTO_4S))
+    }
+
+    @Test
+    fun parsePhoneWithPeriodAndExtRecognizesExtension() {
+        val result = NumberParser.parse("13800138000。123#", ExtConfig(digits = 3, appendHash = true))
+        assertEquals(NumberParser.ParsedNumber("13800138000", "123", true), result)
+    }
+
+    @Test
     fun parseCustomFourDigitExtensionWithoutHash() {
         val config = ExtConfig(digits = 4, appendHash = false)
         val result = NumberParser.parse("13912345678 转 8088", config)
@@ -31,10 +58,12 @@ class NumberParserTest {
     }
 
     @Test
-    fun diagnoseExtensionDigitMismatchDoesNotFallbackToPlainPhone() {
+    fun diagnoseExtensionDigitMismatchProvidesManualDialFallback() {
         val outcome = NumberParser.analyze("13800138000 转 12", ExtConfig(digits = 3, appendHash = true))
         assertTrue(outcome is ParseOutcome.Diagnostic)
-        assertTrue((outcome as ParseOutcome.Diagnostic).reason.contains("分机号位数不符"))
+        val diag = outcome as ParseOutcome.Diagnostic
+        assertTrue(diag.reason.contains("分机号位数不符"))
+        assertEquals(NumberParser.ParsedNumber("13800138000", "12", true), diag.fallbackCandidate)
     }
 
     @Test
@@ -42,13 +71,6 @@ class NumberParserTest {
         val outcome = NumberParser.analyze("电话 1380013800")
         assertTrue(outcome is ParseOutcome.Diagnostic)
         assertTrue((outcome as ParseOutcome.Diagnostic).reason.contains("手机号位数不足"))
-    }
-
-    @Test
-    fun diagnoseTooLongPhoneNumber() {
-        val outcome = NumberParser.analyze("订单号 1380013800012345")
-        assertTrue(outcome is ParseOutcome.Diagnostic)
-        assertTrue((outcome as ParseOutcome.Diagnostic).reason.contains("号码位数过多"))
     }
 
     @Test

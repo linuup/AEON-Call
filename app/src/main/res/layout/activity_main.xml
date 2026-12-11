@@ -26,12 +26,12 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- 顶部品牌与快捷工具栏 -->
+    <!-- 顶部纯白品牌与快捷工具栏 -->
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:background="#990B0F17"
+        android:background="#F7FFFFFF"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="16dp"
@@ -41,7 +41,7 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
-        <!-- 永旺官方 Logo 胶囊 -->
+        <!-- 永旺官方 Logo 标识 -->
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="34dp"
@@ -78,7 +78,7 @@
             android:id="@+id/btnHistory"
             style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="wrap_content"
-            android:layout_height="38dp"
+            android:layout_height="36dp"
             android:layout_marginEnd="8dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
@@ -87,15 +87,15 @@
             android:text="@string/btn_history"
             android:textColor="@color/text_primary"
             android:textSize="13sp"
-            app:backgroundTint="#33FFFFFF"
-            app:cornerRadius="19dp" />
+            app:backgroundTint="@color/surface_button_tonal"
+            app:cornerRadius="18dp" />
 
         <!-- 手电筒开关 -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnTorch"
             style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="wrap_content"
-            android:layout_height="38dp"
+            android:layout_height="36dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:minWidth="0dp"
@@ -103,8 +103,8 @@
             android:text="@string/btn_torch_off"
             android:textColor="@color/text_primary"
             android:textSize="13sp"
-            app:backgroundTint="#33FFFFFF"
-            app:cornerRadius="19dp" />
+            app:backgroundTint="@color/surface_button_tonal"
+            app:cornerRadius="18dp" />
     </LinearLayout>
 
     <!-- 底部大圆角操作台 -->
@@ -197,7 +197,7 @@
                     android:paddingHorizontal="8dp"
                     android:paddingVertical="3dp"
                     android:text=""
-                    android:textColor="#F9A8D4"
+                    android:textColor="@color/aeon_magenta"
                     android:textSize="14sp"
                     android:textStyle="bold"
                     android:visibility="gone" />

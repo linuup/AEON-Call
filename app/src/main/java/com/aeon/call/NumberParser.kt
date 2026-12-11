@@ -2,7 +2,7 @@ package com.aeon.call
 
 /**
  * 解析“11位手机号 + 分机号”以及普通 11 位手机号的工具类。
- * 支持自定义分机位数与末尾是否附加 #，并对未识别成功的情况输出可读的异常分析。
+ * 优先级严格保证：完整分机号 > 分机异常候选（可手动拨） > 普通 11 位手机号 > 异常诊断。
  */
 object NumberParser {
 
@@ -35,49 +35,69 @@ object NumberParser {
     ) {
         val hasExtension: Boolean get() = !ext.isNullOrBlank()
 
+        private val cleanPhone: String get() = phone.filter { it.isDigit() }
+        private val cleanExt: String? get() = ext?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
+
         private fun hashSuffix(): String = if (appendHash) "#" else ""
         private fun encodedHashSuffix(): String = if (appendHash) "%23" else ""
 
         /** 用于弹窗/文本展示的清晰格式 */
         fun displayText(): String =
-            if (hasExtension) "$phone 转 $ext${hashSuffix()}" else phone
+            if (cleanExt != null) "$cleanPhone 转 $cleanExt${hashSuffix()}" else cleanPhone
 
         /** 徽章短文本 */
         fun badgeText(): String =
-            if (hasExtension) "转 $ext${hashSuffix()}" else "直拨"
+            if (cleanExt != null) "转 $cleanExt${hashSuffix()}" else "直拨"
 
         /** 实际传入拨号盘的格式（可读形式） */
         fun dialReadable(mode: DialMode): String =
-            if (hasExtension) "$phone${mode.separator}$ext${hashSuffix()}" else phone
+            if (cleanExt != null) "$cleanPhone${mode.separator}$cleanExt${hashSuffix()}" else cleanPhone
 
-        /** 传入 tel: URI 的编码格式（# 必须编码为 %23，否则安卓会截断） */
+        /** 传入 tel: URI 的严格清洗编码格式（只含合法拨号字符，# 编码为 %23） */
         fun toTelUriString(mode: DialMode): String =
-            if (hasExtension) "tel:$phone${mode.separator}$ext${encodedHashSuffix()}" else "tel:$phone"
+            if (cleanExt != null) {
+                "tel:$cleanPhone${mode.separator}$cleanExt${encodedHashSuffix()}"
+            } else {
+                "tel:$cleanPhone"
+            }
     }
 
     sealed class ParseOutcome {
         data class Success(val number: ParsedNumber) : ParseOutcome()
-        data class Diagnostic(val reason: String) : ParseOutcome()
+
+        /**
+         * 识别未完全符合自动拨号规则时的诊断信息。
+         * @param fallbackCandidate 若已提取出可拨打的候选号码（如分机位数不符但号码完整），允许用户手动一键拨打。
+         */
+        data class Diagnostic(
+            val reason: String,
+            val fallbackCandidate: ParsedNumber? = null
+        ) : ParseOutcome()
+
         data object Empty : ParseOutcome()
     }
 
-    // 检测手机号后紧跟“转/分机/ext/-”等分机引导符（用于判断是否正在扫分机号）
+    // 规则1：手机号后紧跟明确分机引导符（兼容 OCR 把“转”误识为“专/传/砖/。”等常见字符）
     private val EXT_HINT_REGEX = Regex(
-        """(?<!\d)(1[3-9]\d{9})\s*(?:转|分机|分|ext\.?|[-—_~:,/])\s*(\d*)(\s*#?)""",
+        """(?<!\d)(1[3-9]\d{9})\s*(?:转|专|传|砖|分机|分|ext\.?|[-—_~:,/.。])\s*(\d*)(\s*#?)""",
         RegexOption.IGNORE_CASE
     )
 
-    // 兜底匹配“手机号 + 空白 + 数字 + #”
+    // 规则2：手机号 + 少量非数字分隔（最多3个字符，防止跨句乱抓）+ 2~6位数字 + #
     private val HASH_EXT_REGEX = Regex(
-        """(?<!\d)(1[3-9]\d{9})\s+(\d+)\s*#"""
+        """(?<!\d)(1[3-9]\d{9})[^\d]{0,4}(\d{1,6})\s*#"""
     )
 
-    // 普通 11 位中国大陆手机号（前后均不能紧挨数字，防误抓订单号/快递单号）
+    // 规则3：手机号 + 空白 + 紧跟的 2~6 位独立分机数字（不带 #，用于“不限位数”或 OCR 漏掉“转”与“#”时优先抢救分机号）
+    private val SPACE_EXT_REGEX = Regex(
+        """(?<!\d)(1[3-9]\d{9})[ \t]+(\d{2,6})(?!\d)"""
+    )
+
+    // 规则4：普通 11 位中国大陆手机号（前后均不能紧挨数字，防误抓订单号/快递单号）
     private val PLAIN_PHONE_REGEX = Regex(
         """(?<!\d)(1[3-9]\d{9})(?!\d)"""
     )
 
-    // 异常诊断用正则
     private val LONG_DIGITS_REGEX = Regex("""\d{7,}""")
 
     /**
@@ -88,28 +108,48 @@ object NumberParser {
     }
 
     /**
-     * 完整解析与异常分析。
+     * 完整解析与异常分析：严格优先分机号，再兜底普通 11 位手机号。
      */
     fun analyze(rawText: String, config: ExtConfig = ExtConfig()): ParseOutcome {
         if (rawText.isBlank()) return ParseOutcome.Empty
 
         val normalized = normalize(rawText)
 
-        // 1. 先检查是否带有明确分机引导词（转/分机/-等）
+        // 1. 最高优先级：带明确分机引导符（转/专/传/分机/-/./。等）
         EXT_HINT_REGEX.find(normalized)?.let { match ->
             val phone = match.groupValues[1]
             val extDigits = match.groupValues[2]
-            return evaluateExtension(phone, extDigits, config)
+            return evaluateExtension(phone, extDigits, config, strictGuide = true)
         }
 
-        // 2. 兜底检查“手机号 + 空格 + 数字 + #”
+        // 2. 次高优先级：手机号后紧跟“数字 + #”
         HASH_EXT_REGEX.find(normalized)?.let { match ->
             val phone = match.groupValues[1]
             val extDigits = match.groupValues[2]
-            return evaluateExtension(phone, extDigits, config)
+            return evaluateExtension(phone, extDigits, config, strictGuide = true)
         }
 
-        // 3. 检查普通 11 位手机号（无分机引导词）
+        // 3. 第三优先级：手机号 + 空格 + 恰好符合期望位数的分机数字（防止“转”和“#”同时漏识时被误判成普通号）
+        SPACE_EXT_REGEX.find(normalized)?.let { match ->
+            val phone = match.groupValues[1]
+            val extDigits = match.groupValues[2]
+            val matchesConfiguredLength = if (config.digits == 0) {
+                extDigits.length in 2..6
+            } else {
+                extDigits.length == config.digits
+            }
+            if (matchesConfiguredLength) {
+                return ParseOutcome.Success(
+                    ParsedNumber(
+                        phone = phone,
+                        ext = extDigits,
+                        appendHash = config.appendHash
+                    )
+                )
+            }
+        }
+
+        // 4. 最后才匹配普通 11 位手机号（无分机引导词）
         PLAIN_PHONE_REGEX.find(normalized)?.let { match ->
             return ParseOutcome.Success(
                 ParsedNumber(
@@ -120,18 +160,21 @@ object NumberParser {
             )
         }
 
-        // 4. 未识别成功：分析具体异常原因
+        // 5. 未识别成功：分析具体异常原因
         return diagnoseFailure(normalized)
     }
 
     private fun evaluateExtension(
         phone: String,
         extDigits: String,
-        config: ExtConfig
+        config: ExtConfig,
+        strictGuide: Boolean
     ): ParseOutcome {
         if (extDigits.isEmpty()) {
+            // 如果手机号后紧跟了句号等标点且后面根本没有分机数字，允许作为普通号手动拨打
             return ParseOutcome.Diagnostic(
-                "已识别主号 $phone，未识别到 ${config.digitsLabel()} 分机号，请把右侧分机移入框内"
+                reason = "已识别主号 $phone，未识别到 ${config.digitsLabel()} 分机号（可手动直接拨打主号）",
+                fallbackCandidate = ParsedNumber(phone = phone, ext = null, appendHash = config.appendHash)
             )
         }
 
@@ -150,8 +193,15 @@ object NumberParser {
                 )
             )
         } else {
+            // 分机位数与配置不符：不自动呼出，但提供 fallbackCandidate 让用户可手动一键拨打
+            val candidate = if (strictGuide) {
+                ParsedNumber(phone = phone, ext = extDigits, appendHash = config.appendHash)
+            } else {
+                ParsedNumber(phone = phone, ext = null, appendHash = config.appendHash)
+            }
             ParseOutcome.Diagnostic(
-                "分机号位数不符：当前设置 ${config.digitsLabel()}，识别到 ${extDigits.length} 位（$extDigits）"
+                reason = "分机号位数不符：当前设置 ${config.digitsLabel()}，识别到 ${extDigits.length} 位（$extDigits），可手动拨打或调整设置",
+                fallbackCandidate = candidate
             )
         }
     }
@@ -167,7 +217,6 @@ object NumberParser {
             }
         }
 
-        // 优先分析最像手机号的数字串（1 开头）
         val phoneLike = digitRuns.firstOrNull { it.startsWith("1") }
         if (phoneLike != null) {
             return when {

@@ -51,13 +51,13 @@ class ScanOverlayView @JvmOverloads constructor(
     }
 
     private val hintBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#B30F141E")
+        color = Color.parseColor("#EBFFFFFF")
         style = Paint.Style.FILL
     }
 
     private val hintTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 34f
+        color = Color.parseColor("#0F172A")
+        textSize = 33f
         textAlign = Paint.Align.CENTER
     }
 
