@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+    <color name="aeon_magenta">#B5007D</color>
+    <color name="aeon_magenta_light">#E11D9E</color>
+    <color name="aeon_magenta_surface">#26B5007D</color>
+    <color name="surface_dark">#0F141E</color>
+    <color name="surface_card">#182030</color>
+    <color name="surface_card_stroke">#2A3548</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="status_green">#22C55E</color>
+    <color name="status_warning">#F59E0B</color>
+</resources>

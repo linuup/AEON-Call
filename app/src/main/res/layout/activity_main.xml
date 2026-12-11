@@ -16,7 +16,7 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- 中间横条扫描框遮罩 -->
+    <!-- 四角瞄准扫描框遮罩 -->
     <com.aeon.call.ScanOverlayView
         android:id="@+id/scanOverlay"
         android:layout_width="0dp"
@@ -26,12 +26,12 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- 顶部控制栏：自动拨打开关 + 手电筒 -->
+    <!-- 顶部品牌与快捷工具栏 -->
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:background="#88000000"
+        android:background="#990B0F17"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="16dp"
@@ -41,39 +41,87 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
-        <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/switchAutoDial"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="@string/label_auto_dial"
-            android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+        <!-- 永旺官方 Logo 胶囊 -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_brand_pill"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="10dp">
 
+            <ImageView
+                android:id="@+id/ivBrandLogo"
+                android:layout_width="64dp"
+                android:layout_height="20dp"
+                android:contentDescription="@string/app_name"
+                android:scaleType="fitCenter"
+                android:src="@drawable/logo_aeon" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="Call"
+                android:textColor="@color/aeon_magenta"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <!-- 拨打记录入口 -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnHistory"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:layout_marginEnd="8dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="12dp"
+            android:text="@string/btn_history"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp"
+            app:backgroundTint="#33FFFFFF"
+            app:cornerRadius="19dp" />
+
+        <!-- 手电筒开关 -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnTorch"
             style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="wrap_content"
-            android:layout_height="40dp"
+            android:layout_height="38dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="12dp"
             android:text="@string/btn_torch_off"
-            android:textSize="13sp" />
+            android:textColor="@color/text_primary"
+            android:textSize="13sp"
+            app:backgroundTint="#33FFFFFF"
+            app:cornerRadius="19dp" />
     </LinearLayout>
 
-    <!-- 底部操作面板 -->
+    <!-- 底部大圆角操作台 -->
     <LinearLayout
         android:id="@+id/bottomPanel"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:background="#EE111827"
+        android:background="@drawable/bg_bottom_sheet_card"
         android:orientation="vertical"
-        android:paddingHorizontal="16dp"
-        android:paddingTop="16dp"
+        android:paddingHorizontal="18dp"
+        android:paddingTop="14dp"
         android:paddingBottom="24dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
 
-        <!-- 识别结果展示行 -->
+        <!-- 面板顶行：状态标题 + 分机位数配置按钮 + 自动直拨开关 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -81,45 +129,120 @@
             android:orientation="horizontal">
 
             <TextView
-                android:id="@+id/tvResult"
+                android:id="@+id/tvStatusLabel"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:fontFamily="monospace"
-                android:text="@string/status_scanning"
-                android:textColor="#E5E7EB"
-                android:textSize="18sp"
+                android:text="实时离线识别"
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp"
                 android:textStyle="bold" />
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnRescan"
+                android:id="@+id/btnExtConfig"
                 style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginEnd="6dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="分机: 3位+#"
+                android:textColor="@color/aeon_magenta_light"
+                android:textSize="12sp" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switchAutoDial"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="@string/btn_rescan"
-                android:textColor="#38BDF8"
-                android:visibility="gone" />
+                android:text="@string/label_auto_dial"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
         </LinearLayout>
 
-        <!-- 实际拨号预览 -->
-        <TextView
-            android:id="@+id/tvDialPreview"
+        <!-- 识别结果卡片 -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:fontFamily="monospace"
-            android:text=""
-            android:textColor="#9CA3AF"
-            android:textSize="13sp"
-            android:visibility="gone" />
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_result_box"
+            android:orientation="vertical"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvResultPhone"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="@string/status_scanning"
+                    android:textColor="@color/text_primary"
+                    android:textSize="19sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvResultExt"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_ext_badge"
+                    android:fontFamily="monospace"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="3dp"
+                    android:text=""
+                    android:textColor="#F9A8D4"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <View
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRescan"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="8dp"
+                    android:text="@string/btn_rescan"
+                    android:textColor="@color/aeon_magenta_light"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvDialPreview"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:fontFamily="monospace"
+                android:text=""
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <!-- 分机拨号延时模式选择 -->
         <com.google.android.material.chip.ChipGroup
             android:id="@+id/chipGroupMode"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
+            app:chipSpacingHorizontal="6dp"
             app:selectionRequired="true"
+            app:singleLine="true"
             app:singleSelection="true">
 
             <com.google.android.material.chip.Chip
@@ -127,7 +250,8 @@
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="@string/mode_2s" />
+                android:text="@string/mode_2s"
+                android:textSize="12sp" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chip4s"
@@ -135,34 +259,39 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:checked="true"
-                android:text="@string/mode_4s" />
+                android:text="@string/mode_4s"
+                android:textSize="12sp" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chip6s"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="@string/mode_6s" />
+                android:text="@string/mode_6s"
+                android:textSize="12sp" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipWait"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="@string/mode_wait" />
+                android:text="@string/mode_wait"
+                android:textSize="12sp" />
         </com.google.android.material.chip.ChipGroup>
 
-        <!-- 立即拨打大按钮 -->
+        <!-- 立即拨打主按钮 -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnDial"
             android:layout_width="match_parent"
-            android:layout_height="54dp"
-            android:layout_marginTop="14dp"
+            android:layout_height="52dp"
+            android:layout_marginTop="12dp"
             android:enabled="false"
             android:text="@string/btn_dial"
-            android:textSize="17sp"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp"
             android:textStyle="bold"
-            app:cornerRadius="12dp" />
+            app:backgroundTint="@color/aeon_magenta"
+            app:cornerRadius="14dp" />
 
     </LinearLayout>
 

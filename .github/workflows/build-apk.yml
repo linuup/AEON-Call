@@ -1,9 +1,14 @@
-name: Build Android APK
+name: Build and Release AEON-Call APK
 
 on:
   push:
     branches: [ main, master ]
+    tags:
+      - 'v*'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -24,13 +29,24 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Run unit tests and build Debug APK
+      - name: Run unit tests and build APK
         run: |
           gradle testDebugUnitTest assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/AEON-Call-v1.0.0.apk
+          VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          APK_NAME="AEON-Call-v${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/${APK_NAME}"
+          echo "APK_NAME=${APK_NAME}" >> $GITHUB_ENV
+          echo "APK_PATH=app/build/outputs/apk/debug/${APK_NAME}" >> $GITHUB_ENV
 
-      - name: Upload APK
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: AEON-Call-APK
-          path: app/build/outputs/apk/debug/AEON-Call-v1.0.0.apk
+          path: ${{ env.APK_PATH }}
+
+      - name: Create GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.APK_PATH }}
+          generate_release_notes: true

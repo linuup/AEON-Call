@@ -11,13 +11,22 @@ import android.util.AttributeSet
 import android.view.View
 
 /**
- * 相机取景框遮罩：在屏幕中上方挖出一条横向扫描框，引导用户对准“手机号 转 分机#”。
+ * 现代工业风格扫描取景框遮罩：
+ * - 四周半透明暗遮罩 + 中间圆角挖空扫描窗
+ * - 四角加粗 L 型瞄准角标（扫描中绿 / 已锁定永旺洋红 / 重复提醒琥珀橙）
+ * - 框上方圆角胶囊提示文字
  */
 class ScanOverlayView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
+
+    enum class ScanState {
+        SCANNING,
+        LOCKED,
+        DUPLICATE_WARNING
+    }
 
     private val maskPaint = Paint().apply {
         color = Color.parseColor("#88000000")
@@ -28,32 +37,45 @@ class ScanOverlayView @JvmOverloads constructor(
         xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
     }
 
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#22C55E")
+    private val thinBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#55FFFFFF")
         style = Paint.Style.STROKE
-        strokeWidth = 6f
+        strokeWidth = 2.5f
     }
 
-    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#22C55E")
+        style = Paint.Style.STROKE
+        strokeWidth = 9f
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    private val hintBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#B30F141E")
+        style = Paint.Style.FILL
+    }
+
+    private val hintTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 38f
+        textSize = 34f
         textAlign = Paint.Align.CENTER
     }
 
     private val boxRect = RectF()
-    private var isLocked = false
+    private val pillRect = RectF()
+    private var currentState = ScanState.SCANNING
 
     init {
         setLayerType(LAYER_TYPE_HARDWARE, null)
     }
 
-    fun setLocked(locked: Boolean) {
-        if (isLocked != locked) {
-            isLocked = locked
-            borderPaint.color = if (locked) {
-                Color.parseColor("#38BDF8")
-            } else {
-                Color.parseColor("#22C55E")
+    fun setState(state: ScanState) {
+        if (currentState != state) {
+            currentState = state
+            cornerPaint.color = when (state) {
+                ScanState.SCANNING -> Color.parseColor("#22C55E")
+                ScanState.LOCKED -> Color.parseColor("#E11D9E")
+                ScanState.DUPLICATE_WARNING -> Color.parseColor("#F59E0B")
             }
             invalidate()
         }
@@ -67,17 +89,48 @@ class ScanOverlayView @JvmOverloads constructor(
         val boxWidth = w * 0.88f
         val boxHeight = h * 0.16f
         val left = (w - boxWidth) / 2f
-        val top = h * 0.34f
-        boxRect.set(left, top, left + boxWidth, top + boxHeight)
+        val top = h * 0.30f
+        val right = left + boxWidth
+        val bottom = top + boxHeight
+        boxRect.set(left, top, right, bottom)
 
-        // 绘制暗色遮罩
+        // 绘制暗色遮罩与圆角挖空扫描区
         canvas.drawRect(0f, 0f, w, h, maskPaint)
-        // 挖空扫描区域
         canvas.drawRoundRect(boxRect, 24f, 24f, clearPaint)
-        // 绘制扫描框边框
-        canvas.drawRoundRect(boxRect, 24f, 24f, borderPaint)
-        // 框上方绘制提示文字
+        canvas.drawRoundRect(boxRect, 24f, 24f, thinBorderPaint)
+
+        // 绘制四角加粗 L 型瞄准角标
+        val cornerLen = 44f
+        // 左上
+        canvas.drawLine(left, top + cornerLen, left, top, cornerPaint)
+        canvas.drawLine(left, top, left + cornerLen, top, cornerPaint)
+        // 右上
+        canvas.drawLine(right - cornerLen, top, right, top, cornerPaint)
+        canvas.drawLine(right, top, right, top + cornerLen, cornerPaint)
+        // 左下
+        canvas.drawLine(left, bottom - cornerLen, left, bottom, cornerPaint)
+        canvas.drawLine(left, bottom, left + cornerLen, bottom, cornerPaint)
+        // 右下
+        canvas.drawLine(right - cornerLen, bottom, right, bottom, cornerPaint)
+        canvas.drawLine(right, bottom - cornerLen, right, bottom, cornerPaint)
+
+        // 框上方提示胶囊
         val hintText = context.getString(R.string.hint_align_number)
-        canvas.drawText(hintText, w / 2f, top - 32f, hintPaint)
+        val textWidth = hintTextPaint.measureText(hintText)
+        val padH = 34f
+        val pillH = 62f
+        val pillBottom = top - 28f
+        val pillTop = pillBottom - pillH
+        pillRect.set(
+            w / 2f - textWidth / 2f - padH,
+            pillTop,
+            w / 2f + textWidth / 2f + padH,
+            pillBottom
+        )
+        canvas.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, hintBgPaint)
+
+        val fm = hintTextPaint.fontMetrics
+        val textY = pillRect.centerY() - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(hintText, w / 2f, textY, hintTextPaint)
     }
 }
