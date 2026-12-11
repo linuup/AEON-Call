@@ -56,8 +56,10 @@ class MainActivity : AppCompatActivity() {
     companion object {
         // 短时间重复识别拦截窗口：60 秒内扫到同一号码强制提示，不自动拨号
         private const val REPEAT_COOLDOWN_MS = 60 * 1000L
-        // 挂断返回后防误扫缓冲时间（毫秒）
-        private const val RESUME_BUFFER_MS = 1200L
+        // 挂断返回/二次打开后防误扫缓冲时间（毫秒）
+        private const val RESUME_BUFFER_MS = 800L
+        // 发起拨号后延迟退到后台的时间（毫秒），确保系统通话界面已正常接管
+        private const val MINIMIZE_AFTER_DIAL_DELAY_MS = 180L
         // 取消重复提醒后给用户移开镜头的缓冲时间（毫秒）
         private const val CANCEL_RESCAN_BUFFER_MS = 1500L
         // OCR 分析帧间隔节流（毫秒），降低发热耗电同时保持流畅
@@ -95,6 +97,7 @@ class MainActivity : AppCompatActivity() {
     private var currentDiagnostic: String? = null
 
     private var justDialed = false
+    private var lastDialBannerDismissed = false
     private var repeatDialog: AlertDialog? = null
     private var historySheet: BottomSheetDialog? = null
 
@@ -133,12 +136,12 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateHistoryButtonBadge()
+        // 二次打开或拨号返回时：若刚才已拨打过，确保扫描区保持清空，并给短暂防误扫缓冲
         if (justDialed) {
             justDialed = false
-            if (isLocked && autoDialEnabled) {
-                resetScan(bufferMs = RESUME_BUFFER_MS)
-            }
+            resetScan(bufferMs = RESUME_BUFFER_MS)
         }
+        updateLastDialedBanner()
     }
 
     override fun onDestroy() {
@@ -216,6 +219,16 @@ class MainActivity : AppCompatActivity() {
             if (target != null) {
                 dialNumber(target)
             }
+        }
+
+        binding.btnLastDismiss.setOnClickListener {
+            lastDialBannerDismissed = true
+            binding.cardLastDialed.visibility = View.GONE
+        }
+
+        binding.btnLastRedial.setOnClickListener {
+            val latest = historyStore.getRecords().firstOrNull() ?: return@setOnClickListener
+            dialNumber(latest.toParsedNumber(), latest.dialMode())
         }
     }
 
@@ -308,6 +321,34 @@ class MainActivity : AppCompatActivity() {
         binding.btnHistory.text = if (count > 0) "记录 ($count)" else getString(R.string.btn_history)
     }
 
+    private fun updateLastDialedBanner() {
+        // 已有锁定号码或用户主动关闭时隐藏悬浮重拨条，避免干扰
+        if (lastDialBannerDismissed || isLocked) {
+            binding.cardLastDialed.visibility = View.GONE
+            return
+        }
+        val latest = historyStore.getRecords().firstOrNull()
+        if (latest == null) {
+            binding.cardLastDialed.visibility = View.GONE
+            return
+        }
+        val elapsedMs = (System.currentTimeMillis() - latest.timestamp).coerceAtLeast(0L)
+        val timeText = formatLastBannerTime(elapsedMs)
+        binding.tvLastDialLabel.text = "上次拨打 · $timeText"
+        binding.tvLastDialNumber.text = latest.toParsedNumber().displayText()
+        binding.cardLastDialed.visibility = View.VISIBLE
+    }
+
+    private fun formatLastBannerTime(elapsedMs: Long): String {
+        val sec = elapsedMs / 1000L
+        return when {
+            sec < 60L -> "刚刚"
+            sec < 3600L -> "${sec / 60L}分钟前"
+            sec < 86400L -> "${sec / 3600L}小时前"
+            else -> "${sec / 86400L}天前"
+        }
+    }
+
     private fun showHistoryBottomSheet() {
         historySheet?.dismiss()
         val dialog = BottomSheetDialog(this)
@@ -324,6 +365,7 @@ class MainActivity : AppCompatActivity() {
             sheetBinding.rvHistory.visibility = if (records.isEmpty()) View.GONE else View.VISIBLE
             sheetBinding.btnClearHistory.visibility = if (records.isEmpty()) View.GONE else View.VISIBLE
             updateHistoryButtonBadge()
+            updateLastDialedBanner()
         }
 
         adapter = CallHistoryAdapter(
@@ -561,6 +603,7 @@ class MainActivity : AppCompatActivity() {
                     vibrateDoubleWarning()
                     binding.scanOverlay.setState(ScanState.DUPLICATE_WARNING)
                     updateResultUi()
+                    updateLastDialedBanner()
                     showRepeatConfirmDialog(candidate, agoText)
                 } else {
                     isLockedDuplicate = false
@@ -568,6 +611,7 @@ class MainActivity : AppCompatActivity() {
                     vibrateShort()
                     binding.scanOverlay.setState(ScanState.LOCKED)
                     updateResultUi()
+                    updateLastDialedBanner()
                     if (autoDialEnabled) {
                         dialNumber(candidate)
                     }
@@ -668,10 +712,12 @@ class MainActivity : AppCompatActivity() {
         scanPausedUntilMs = if (bufferMs > 0L) System.currentTimeMillis() + bufferMs else 0L
         binding.scanOverlay.setState(ScanState.SCANNING)
         updateResultUi()
+        updateLastDialedBanner()
     }
 
     private fun dialNumber(number: ParsedNumber, mode: DialMode = currentMode) {
         historyStore.addRecord(number, mode)
+        lastDialBannerDismissed = false
         updateHistoryButtonBadge()
         justDialed = true
 
@@ -682,16 +728,28 @@ class MainActivity : AppCompatActivity() {
         ) == PackageManager.PERMISSION_GRANTED
 
         val primaryAction = if (hasCallPermission) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        var started = false
         try {
             startActivity(Intent(primaryAction, uri))
+            started = true
         } catch (_: Exception) {
             // 如果直接呼出被系统权限策略拦截，自动降级为拉起系统拨号盘，确保一定能拨打
             try {
                 startActivity(Intent(Intent.ACTION_DIAL, uri))
+                started = true
             } catch (e: Exception) {
                 justDialed = false
                 Toast.makeText(this, "拨号失败：${e.localizedMessage}", Toast.LENGTH_LONG).show()
             }
+        }
+
+        if (started) {
+            // 拨打后立即清空当前扫描状态，避免二次打开还停留在上一个号码
+            resetScan(bufferMs = RESUME_BUFFER_MS)
+            // 延迟 180ms 自动最小化退到后台，通话结束不挡屏幕
+            binding.root.postDelayed({
+                moveTaskToBack(true)
+            }, MINIMIZE_AFTER_DIAL_DELAY_MS)
         }
     }
 
