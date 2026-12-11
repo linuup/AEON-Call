@@ -25,10 +25,12 @@ jobs:
           gradle-version: '8.7'
 
       - name: Run unit tests and build Debug APK
-        run: gradle testDebugUnitTest assembleDebug
+        run: |
+          gradle testDebugUnitTest assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/AEON-Call-v1.0.0.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: AEON-Call-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/AEON-Call-v1.0.0.apk

@@ -11,7 +11,7 @@
 ## 方式一：通过 GitHub Actions 云端直接获取 APK
 1. 打开本仓库顶部的 **Actions** 页面，等待约 2 分钟构建完成。
 2. 点进最新的 **Build Android APK** 构建记录，在底部 **Artifacts** 下载 **`AEON-Call-APK`**。
-3. 解压后将 `app-debug.apk` 发送到红米 K60 Pro 安装即可。
+3. 解压后将 `AEON-Call-v1.0.0.apk` 发送到红米 K60 Pro 安装即可。
 
 ## 方式二：用 Android Studio 本地编译
 用 Android Studio 直接打开本目录，连上红米 K60 Pro（开启 USB 调试），点击顶部绿色运行按钮即可安装。
