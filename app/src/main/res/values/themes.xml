@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ExtDialScanner" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#22C55E</item>
+        <item name="colorOnPrimary">#052E16</item>
+        <item name="colorSecondary">#38BDF8</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#111827</item>
+    </style>
+</resources>
