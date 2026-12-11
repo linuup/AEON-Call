@@ -596,7 +596,7 @@ class MainActivity : AppCompatActivity() {
 
             if (isLockedDuplicate) {
                 val ago = lockedDuplicateAgoText ?: "刚刚"
-                binding.tvStatusLabel.text = "⚠ 短时间重复识别（$ago已拨打）"
+                binding.tvStatusLabel.text = "⚠ 短时间重复识别（${ago}已拨打）"
                 binding.tvStatusLabel.setTextColor(Color.parseColor("#F59E0B"))
                 binding.tvResultPhone.setTextColor(Color.parseColor("#F59E0B"))
                 binding.tvDialPreview.text = "实际拨号：${number.dialReadable(currentMode)}"
