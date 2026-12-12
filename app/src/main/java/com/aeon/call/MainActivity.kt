@@ -268,6 +268,10 @@ class MainActivity : AppCompatActivity() {
             exitIdleMode()
         }
 
+        // 点击顶部品牌 Logo 或底部作者栏查看关于信息并跳转 GitHub
+        binding.layoutBrand.setOnClickListener { showAboutDialog() }
+        binding.tvAuthorFooter.setOnClickListener { showAboutDialog() }
+
         binding.btnLastDismiss.setOnClickListener {
             lastDialBannerDismissed = true
             binding.cardLastDialed.visibility = View.GONE
@@ -277,6 +281,27 @@ class MainActivity : AppCompatActivity() {
             val latest = historyStore.getRecords().firstOrNull() ?: return@setOnClickListener
             dialNumber(latest.toParsedNumber(), latest.dialMode())
         }
+    }
+
+    private fun showAboutDialog() {
+        val authorUrl = "https://github.com/linuup/"
+        MaterialAlertDialogBuilder(this)
+            .setTitle("关于 AEON-Call")
+            .setMessage(
+                "版本：v2.2.0\n" +
+                    "作者：Leo\n" +
+                    "GitHub：$authorUrl\n\n" +
+                    "离线实物扫码分机拨号工具"
+            )
+            .setNegativeButton("关闭", null)
+            .setPositiveButton("访问 GitHub") { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authorUrl)))
+                } catch (_: Exception) {
+                    Toast.makeText(this, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .show()
     }
 
     private fun updateExtConfigButton() {

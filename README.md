@@ -17,3 +17,6 @@
 
 ## 红米 K60 Pro 快捷唤起推荐
 安装完成后，打开红米 **「设置 → 更多设置 → 快捷手势 → 轻敲背面 → 轻敲两下」**，选择启动 **AEON-Call**，即可单手盲操秒开扫码。
+
+## 作者
+- **Leo** · [https://github.com/linuup/](https://github.com/linuup/)

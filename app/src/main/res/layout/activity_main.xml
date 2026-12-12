@@ -103,11 +103,14 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
-        <!-- 永旺官方 Logo 标识 -->
+        <!-- 永旺官方 Logo 标识（点击可查看关于与作者信息） -->
         <LinearLayout
+            android:id="@+id/layoutBrand"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
             android:background="@drawable/bg_brand_pill"
+            android:clickable="true"
+            android:focusable="true"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="10dp">
@@ -433,6 +436,20 @@
             android:textStyle="bold"
             app:backgroundTint="@color/aeon_magenta"
             app:cornerRadius="14dp" />
+
+        <!-- 作者信息栏（点击查看关于并可跳转 GitHub） -->
+        <TextView
+            android:id="@+id/tvAuthorFooter"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingVertical="2dp"
+            android:text="AEON-Call v2.2.0 · by Leo (github.com/linuup)"
+            android:textColor="@color/text_secondary"
+            android:textSize="11sp" />
 
     </LinearLayout>
 
