@@ -21,8 +21,8 @@
         android:id="@+id/chipGroupDigits"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        app:chipSpacingHorizontal="8dp"
+        android:layout_marginTop="6dp"
+        app:chipSpacingHorizontal="6dp"
         app:selectionRequired="true"
         app:singleSelection="true">
 
@@ -74,10 +74,58 @@
         android:id="@+id/switchAppendHash"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="10dp"
         android:checked="true"
         android:text="分机号末尾自动加 # 号"
         android:textColor="@color/text_primary"
         android:textSize="14sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="接通后输入分机延时"
+        android:textColor="@color/text_secondary"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+
+    <com.google.android.material.chip.ChipGroup
+        android:id="@+id/chipGroupMode"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        app:chipSpacingHorizontal="6dp"
+        app:selectionRequired="true"
+        app:singleSelection="true">
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/chip2s"
+            style="@style/Widget.Material3.Chip.Filter"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/mode_2s" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/chip4s"
+            style="@style/Widget.Material3.Chip.Filter"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:checked="true"
+            android:text="@string/mode_4s" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/chip6s"
+            style="@style/Widget.Material3.Chip.Filter"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/mode_6s" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/chipWait"
+            style="@style/Widget.Material3.Chip.Filter"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/mode_wait" />
+    </com.google.android.material.chip.ChipGroup>
 
 </LinearLayout>

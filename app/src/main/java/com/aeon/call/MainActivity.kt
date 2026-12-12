@@ -34,6 +34,8 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.aeon.call.NumberParser.DialMode
 import com.aeon.call.NumberParser.ExtConfig
@@ -142,10 +144,65 @@ class MainActivity : AppCompatActivity() {
         historyStore = CallHistoryStore(this)
 
         restorePreferences()
+        setupWindowInsetsAndResponsiveLayout()
         setupUi()
         setupCameraGestures()
         updateHistoryButtonBadge()
         requestNeededPermissions()
+    }
+
+    /**
+     * 动态适配全屏与澎湃 OS 小窗模式：
+     * - 全屏时顶部自动避开状态栏、底部避开导航条；
+     * - 小窗模式下顶部状态栏 inset 为 0，自动收紧为超薄顶栏，并隐藏底部署名行最大化相机视野。
+     */
+    private fun setupWindowInsetsAndResponsiveLayout() {
+        val density = resources.displayMetrics.density
+        val baseTopPad = (8 * density).toInt()
+        val baseBottomPad = (10 * density).toInt()
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, insets ->
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            binding.topBar.setPadding(
+                binding.topBar.paddingLeft,
+                baseTopPad + sysBars.top,
+                binding.topBar.paddingRight,
+                binding.topBar.paddingBottom
+            )
+            binding.bottomPanel.setPadding(
+                binding.bottomPanel.paddingLeft,
+                binding.bottomPanel.paddingTop,
+                binding.bottomPanel.paddingRight,
+                baseBottomPad + sysBars.bottom
+            )
+            insets
+        }
+
+        val syncOverlayRegion = {
+            val rootHeightDp = binding.root.height / density
+            // 小窗矮屏（总高 < 560dp）时隐藏底部署名行，最大化相机可视区
+            val showFooter = rootHeightDp >= 560f
+            val targetVisibility = if (showFooter) View.VISIBLE else View.GONE
+            if (binding.tvAuthorFooter.visibility != targetVisibility) {
+                binding.tvAuthorFooter.visibility = targetVisibility
+            }
+            val topEdge = binding.topBar.bottom
+            val bottomEdge = if (binding.cardLastDialed.visibility == View.VISIBLE) {
+                binding.cardLastDialed.top
+            } else {
+                binding.bottomPanel.top
+            }
+            if (bottomEdge > topEdge) {
+                binding.scanOverlay.updateVisibleRegion(topEdge, bottomEdge)
+            }
+        }
+
+        binding.root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            syncOverlayRegion()
+        }
+        binding.bottomPanel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            syncOverlayRegion()
+        }
     }
 
     override fun onResume() {
@@ -202,26 +259,6 @@ class MainActivity : AppCompatActivity() {
         updateExtConfigButton()
         binding.btnExtConfig.setOnClickListener {
             showExtSettingsDialog()
-        }
-
-        when (currentMode) {
-            DialMode.AUTO_2S -> binding.chip2s.isChecked = true
-            DialMode.AUTO_4S -> binding.chip4s.isChecked = true
-            DialMode.AUTO_6S -> binding.chip6s.isChecked = true
-            DialMode.WAIT_CONFIRM -> binding.chipWait.isChecked = true
-        }
-
-        binding.chipGroupMode.setOnCheckedStateChangeListener { _, checkedIds ->
-            val id = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
-            currentMode = when (id) {
-                R.id.chip2s -> DialMode.AUTO_2S
-                R.id.chip4s -> DialMode.AUTO_4S
-                R.id.chip6s -> DialMode.AUTO_6S
-                R.id.chipWait -> DialMode.WAIT_CONFIRM
-                else -> DialMode.AUTO_4S
-            }
-            prefs.edit().putString("dial_mode", currentMode.name).apply()
-            updateResultUi()
         }
 
         binding.btnHistory.setOnClickListener {
@@ -288,7 +325,7 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle("关于 AEON-Call")
             .setMessage(
-                "版本：v2.2.0\n" +
+                "版本：v2.2.1\n" +
                     "作者：Leo\n" +
                     "GitHub：$authorUrl\n\n" +
                     "离线实物扫码分机拨号工具"
@@ -305,7 +342,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateExtConfigButton() {
-        binding.btnExtConfig.text = "分机: ${extConfig.summaryLabel()}"
+        val modeShort = when (currentMode) {
+            DialMode.AUTO_2S -> "2秒"
+            DialMode.AUTO_4S -> "4秒"
+            DialMode.AUTO_6S -> "6秒"
+            DialMode.WAIT_CONFIRM -> "手动"
+        }
+        binding.btnExtConfig.text = "${extConfig.summaryLabel()} · $modeShort"
     }
 
     private fun showExtSettingsDialog() {
@@ -320,8 +363,15 @@ class MainActivity : AppCompatActivity() {
         }
         dialogBinding.switchAppendHash.isChecked = extConfig.appendHash
 
+        when (currentMode) {
+            DialMode.AUTO_2S -> dialogBinding.chip2s.isChecked = true
+            DialMode.AUTO_4S -> dialogBinding.chip4s.isChecked = true
+            DialMode.AUTO_6S -> dialogBinding.chip6s.isChecked = true
+            DialMode.WAIT_CONFIRM -> dialogBinding.chipWait.isChecked = true
+        }
+
         MaterialAlertDialogBuilder(this)
-            .setTitle("分机号规则设置")
+            .setTitle("分机与拨号设置")
             .setView(dialogBinding.root)
             .setNegativeButton("取消", null)
             .setPositiveButton("保存") { _, _ ->
@@ -334,16 +384,28 @@ class MainActivity : AppCompatActivity() {
                     else -> 0
                 }
                 val appendHash = dialogBinding.switchAppendHash.isChecked
+                val mode = when (dialogBinding.chipGroupMode.checkedChipId) {
+                    R.id.chip2s -> DialMode.AUTO_2S
+                    R.id.chip4s -> DialMode.AUTO_4S
+                    R.id.chip6s -> DialMode.AUTO_6S
+                    R.id.chipWait -> DialMode.WAIT_CONFIRM
+                    else -> DialMode.AUTO_4S
+                }
                 extConfig = ExtConfig(digits = digits, appendHash = appendHash)
+                currentMode = mode
                 prefs.edit()
                     .putInt("ext_digits", digits)
                     .putBoolean("ext_append_hash", appendHash)
+                    .putString("dial_mode", mode.name)
                     .apply()
                 updateExtConfigButton()
-                // 若当前已锁定带分机号码，同步刷新末尾 # 显示
                 lockedNumber = lockedNumber?.copy(appendHash = appendHash)
                 updateResultUi()
-                Toast.makeText(this, "已保存：分机 ${extConfig.summaryLabel()}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this,
+                    "已保存：${extConfig.summaryLabel()} · ${mode.label}",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
             .show()
     }
@@ -455,9 +517,16 @@ class MainActivity : AppCompatActivity() {
         }
         val elapsedMs = (System.currentTimeMillis() - latest.timestamp).coerceAtLeast(0L)
         val timeText = formatLastBannerTime(elapsedMs)
-        binding.tvLastDialLabel.text = "上次拨打 · $timeText"
+        binding.tvLastDialLabel.text = "上次($timeText)"
         binding.tvLastDialNumber.text = latest.toParsedNumber().displayText()
         binding.cardLastDialed.visibility = View.VISIBLE
+        binding.cardLastDialed.post {
+            val topEdge = binding.topBar.bottom
+            val bottomEdge = binding.cardLastDialed.top
+            if (bottomEdge > topEdge) {
+                binding.scanOverlay.updateVisibleRegion(topEdge, bottomEdge)
+            }
+        }
     }
 
     private fun formatLastBannerTime(elapsedMs: Long): String {
@@ -590,9 +659,10 @@ class MainActivity : AppCompatActivity() {
                 updateZoomButtonText(currentZoomRatio)
                 resetIdleTimer()
                 binding.previewView.post {
+                    val centerRatio = binding.scanOverlay.getScanCenterYRatio()
                     focusAtPoint(
                         binding.previewView.width * 0.5f,
-                        binding.previewView.height * 0.38f
+                        binding.previewView.height * centerRatio
                     )
                 }
             } catch (e: Exception) {
@@ -626,9 +696,10 @@ class MainActivity : AppCompatActivity() {
 
         textRecognizer.process(inputImage)
             .addOnSuccessListener { visionText ->
-                val minY = (uprightHeight * 0.20f).toInt()
-                val maxY = (uprightHeight * 0.64f).toInt()
-                val targetCenterY = (uprightHeight * 0.38f).toInt()
+                val centerRatio = binding.scanOverlay.getScanCenterYRatio()
+                val minY = (uprightHeight * (centerRatio - 0.24f).coerceAtLeast(0.05f)).toInt()
+                val maxY = (uprightHeight * (centerRatio + 0.24f).coerceAtMost(0.95f)).toInt()
+                val targetCenterY = (uprightHeight * centerRatio).toInt()
 
                 // 按距离扫描框正中心由近到远排序，实现“指哪打哪”中心优先识别
                 val sortedRoiBlocks = visionText.textBlocks
