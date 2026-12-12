@@ -88,4 +88,22 @@ class NumberParserTest {
         assertNull(NumberParser.parse("订单号 1380013800012345 金额 123"))
         assertNull(NumberParser.parse("订单号 202612120001 金额 123"))
     }
+
+    @Test
+    fun parseAllExtractsTwoLinesOfNumbersWithoutDuplicates() {
+        val text = "收件人 13800138000 转 123#\n备用电话 13912345678"
+        val list = NumberParser.parseAll(text, ExtConfig(digits = 3, appendHash = true))
+        assertEquals(2, list.size)
+        assertEquals(NumberParser.ParsedNumber("13800138000", "123", true), list[0])
+        assertEquals(NumberParser.ParsedNumber("13912345678", null, true), list[1])
+    }
+
+    @Test
+    fun parseAllExtractsTwoDifferentExtensionsOnSamePhone() {
+        val text = "13800138000 转 123#\n13800138000 转 456#"
+        val list = NumberParser.parseAll(text, ExtConfig(digits = 3, appendHash = true))
+        assertEquals(2, list.size)
+        assertEquals("123", list[0].ext)
+        assertEquals("456", list[1].ext)
+    }
 }

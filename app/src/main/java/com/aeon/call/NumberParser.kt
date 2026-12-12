@@ -108,6 +108,70 @@ object NumberParser {
     }
 
     /**
+     * 提取文本中所有不重复的合法号码（用于面单两行/多行号码场景）。
+     * 严格优先匹配带分机号的完整组合，已被分机号占用的手机号不会再被重复提取成普通号。
+     */
+    fun parseAll(rawText: String, config: ExtConfig = ExtConfig()): List<ParsedNumber> {
+        if (rawText.isBlank()) return emptyList()
+        val normalized = normalize(rawText)
+        val results = LinkedHashMap<String, ParsedNumber>()
+        val consumedRanges = mutableListOf<IntRange>()
+
+        fun isOverlapping(range: IntRange): Boolean =
+            consumedRanges.any { it.first <= range.last && range.first <= it.last }
+
+        fun isValidExt(extDigits: String): Boolean =
+            if (config.digits == 0) extDigits.length in 2..6 else extDigits.length == config.digits
+
+        fun addMatch(phone: String, ext: String?, range: IntRange) {
+            val item = ParsedNumber(phone = phone, ext = ext, appendHash = config.appendHash)
+            val key = "${item.phone}#${item.ext ?: ""}"
+            if (!results.containsKey(key)) {
+                results[key] = item
+            }
+            consumedRanges.add(range)
+        }
+
+        // 1. 明确分机引导符
+        for (m in EXT_HINT_REGEX.findAll(normalized)) {
+            if (isOverlapping(m.range)) continue
+            val phone = m.groupValues[1]
+            val extDigits = m.groupValues[2]
+            if (extDigits.isNotEmpty() && isValidExt(extDigits)) {
+                addMatch(phone, extDigits, m.range)
+            }
+        }
+
+        // 2. 手机号 + 数字 + #
+        for (m in HASH_EXT_REGEX.findAll(normalized)) {
+            if (isOverlapping(m.range)) continue
+            val phone = m.groupValues[1]
+            val extDigits = m.groupValues[2]
+            if (isValidExt(extDigits)) {
+                addMatch(phone, extDigits, m.range)
+            }
+        }
+
+        // 3. 手机号 + 空格 + 符合位数的分机数字
+        for (m in SPACE_EXT_REGEX.findAll(normalized)) {
+            if (isOverlapping(m.range)) continue
+            val phone = m.groupValues[1]
+            val extDigits = m.groupValues[2]
+            if (isValidExt(extDigits)) {
+                addMatch(phone, extDigits, m.range)
+            }
+        }
+
+        // 4. 剩余未消费区域的普通 11 位手机号
+        for (m in PLAIN_PHONE_REGEX.findAll(normalized)) {
+            if (isOverlapping(m.range)) continue
+            addMatch(m.groupValues[1], null, m.range)
+        }
+
+        return results.values.take(4)
+    }
+
+    /**
      * 完整解析与异常分析：严格优先分机号，再兜底普通 11 位手机号。
      */
     fun analyze(rawText: String, config: ExtConfig = ExtConfig()): ParseOutcome {

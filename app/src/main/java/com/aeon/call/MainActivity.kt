@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -40,7 +42,9 @@ import com.aeon.call.NumberParser.ParsedNumber
 import com.aeon.call.ScanOverlayView.ScanState
 import com.aeon.call.databinding.ActivityMainBinding
 import com.aeon.call.databinding.BottomSheetHistoryBinding
+import com.aeon.call.databinding.BottomSheetMultiNumbersBinding
 import com.aeon.call.databinding.DialogExtSettingsBinding
+import com.aeon.call.databinding.ItemMultiNumberBinding
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.mlkit.vision.common.InputImage
@@ -68,6 +72,8 @@ class MainActivity : AppCompatActivity() {
         private const val DIAGNOSTIC_UPDATE_INTERVAL_MS = 500L
         // 普通手机号（无分机）必须稳定持续的最短时间（毫秒），给分机号绝对优先权
         private const val PLAIN_PHONE_CONFIRM_MS = 1100L
+        // 90 秒无操作自动暂停相机省电
+        private const val IDLE_PAUSE_TIMEOUT_MS = 90 * 1000L
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -76,7 +82,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var historyStore: CallHistoryStore
 
     private var camera: Camera? = null
+    private var cameraProviderRef: ProcessCameraProvider? = null
     private var torchEnabled = false
+    private var currentZoomRatio = 1f
+    private var isIdlePaused = false
+
+    private val idleHandler = Handler(Looper.getMainLooper())
+    private val idlePauseRunnable = Runnable { enterIdleMode() }
 
     // 扫描锁定与防抖状态
     @Volatile
@@ -89,6 +101,8 @@ class MainActivity : AppCompatActivity() {
 
     private var lastCandidate: ParsedNumber? = null
     private var consecutiveHits = 0
+    private var lastMultiCandidates: List<ParsedNumber> = emptyList()
+    private var consecutiveMultiHits = 0
     private var plainPhoneFirstSeenMs = 0L
     private var lockedNumber: ParsedNumber? = null
     private var fallbackDialCandidate: ParsedNumber? = null
@@ -100,6 +114,7 @@ class MainActivity : AppCompatActivity() {
     private var lastDialBannerDismissed = false
     private var repeatDialog: AlertDialog? = null
     private var historySheet: BottomSheetDialog? = null
+    private var multiNumberSheet: BottomSheetDialog? = null
 
     private var currentMode: DialMode = DialMode.AUTO_4S
     private var extConfig: ExtConfig = ExtConfig(digits = 3, appendHash = true)
@@ -136,18 +151,34 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateHistoryButtonBadge()
-        // 二次打开或拨号返回时：若刚才已拨打过，确保扫描区保持清空，并给短暂防误扫缓冲
         if (justDialed) {
             justDialed = false
             resetScan(bufferMs = RESUME_BUFFER_MS)
         }
         updateLastDialedBanner()
+        if (!isIdlePaused) {
+            resetIdleTimer()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        idleHandler.removeCallbacks(idlePauseRunnable)
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (!isIdlePaused) {
+            resetIdleTimer()
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        idleHandler.removeCallbacks(idlePauseRunnable)
         repeatDialog?.dismiss()
         historySheet?.dismiss()
+        multiNumberSheet?.dismiss()
         cameraExecutor.shutdown()
         textRecognizer.close()
     }
@@ -221,6 +252,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // 点击识别结果卡片：直接跳转到系统原生拨号盘，方便用户手动改号或选卡拨打
+        binding.layoutResultCard.setOnClickListener {
+            val target = lockedNumber ?: fallbackDialCandidate ?: return@setOnClickListener
+            openInSystemDialer(target)
+        }
+
+        // 单手 1x / 2x 一键变焦
+        binding.btnZoom.setOnClickListener {
+            toggleQuickZoom()
+        }
+
+        // 省电待机遮罩：轻点任意处瞬间唤醒相机
+        binding.idleOverlay.setOnClickListener {
+            exitIdleMode()
+        }
+
         binding.btnLastDismiss.setOnClickListener {
             lastDialBannerDismissed = true
             binding.cardLastDialed.visibility = View.GONE
@@ -290,6 +337,8 @@ class MainActivity : AppCompatActivity() {
                     val targetRatio = (zoomState.zoomRatio * detector.scaleFactor)
                         .coerceIn(zoomState.minZoomRatio, zoomState.maxZoomRatio)
                     cam.cameraControl.setZoomRatio(targetRatio)
+                    currentZoomRatio = targetRatio
+                    updateZoomButtonText(targetRatio)
                     return true
                 }
             }
@@ -314,6 +363,53 @@ class MainActivity : AppCompatActivity() {
             .setAutoCancelDuration(3, TimeUnit.SECONDS)
             .build()
         cam.cameraControl.startFocusAndMetering(action)
+    }
+
+    private fun toggleQuickZoom() {
+        val cam = camera ?: return
+        val zoomState = cam.cameraInfo.zoomState.value ?: return
+        val target = if (currentZoomRatio < 1.5f) {
+            2.0f.coerceAtMost(zoomState.maxZoomRatio)
+        } else {
+            1.0f.coerceAtLeast(zoomState.minZoomRatio)
+        }
+        cam.cameraControl.setZoomRatio(target)
+        currentZoomRatio = target
+        updateZoomButtonText(target)
+    }
+
+    private fun updateZoomButtonText(ratio: Float) {
+        val rounded = (Math.round(ratio * 10f) / 10f)
+        binding.btnZoom.text = if (rounded % 1f == 0f) {
+            "${rounded.toInt()}x"
+        } else {
+            "${rounded}x"
+        }
+    }
+
+    private fun resetIdleTimer() {
+        idleHandler.removeCallbacks(idlePauseRunnable)
+        idleHandler.postDelayed(idlePauseRunnable, IDLE_PAUSE_TIMEOUT_MS)
+    }
+
+    private fun enterIdleMode() {
+        if (isIdlePaused || isFinishing) return
+        isIdlePaused = true
+        torchEnabled = false
+        binding.btnTorch.setText(R.string.btn_torch_off)
+        cameraProviderRef?.unbindAll()
+        camera = null
+        binding.idleOverlay.visibility = View.VISIBLE
+        binding.btnZoom.visibility = View.GONE
+    }
+
+    private fun exitIdleMode() {
+        if (!isIdlePaused) return
+        isIdlePaused = false
+        binding.idleOverlay.visibility = View.GONE
+        binding.btnZoom.visibility = View.VISIBLE
+        startCamera()
+        resetIdleTimer()
     }
 
     private fun updateHistoryButtonBadge() {
@@ -456,6 +552,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
             try {
+                cameraProviderRef = cameraProvider
                 cameraProvider.unbindAll()
                 camera = cameraProvider.bindToLifecycle(
                     this,
@@ -463,6 +560,10 @@ class MainActivity : AppCompatActivity() {
                     preview,
                     imageAnalysis
                 )
+                // 恢复上次变焦倍率
+                camera?.cameraControl?.setZoomRatio(currentZoomRatio)
+                updateZoomButtonText(currentZoomRatio)
+                resetIdleTimer()
                 binding.previewView.post {
                     focusAtPoint(
                         binding.previewView.width * 0.5f,
@@ -502,28 +603,48 @@ class MainActivity : AppCompatActivity() {
             .addOnSuccessListener { visionText ->
                 val minY = (uprightHeight * 0.20f).toInt()
                 val maxY = (uprightHeight * 0.64f).toInt()
+                val targetCenterY = (uprightHeight * 0.38f).toInt()
 
-                val roiText = visionText.textBlocks
+                // 按距离扫描框正中心由近到远排序，实现“指哪打哪”中心优先识别
+                val sortedRoiBlocks = visionText.textBlocks
                     .filter { block ->
                         val box = block.boundingBox ?: return@filter true
                         box.centerY() in minY..maxY
                     }
-                    .sortedBy { it.boundingBox?.top ?: 0 }
-                    .joinToString(" ") { it.text }
+                    .sortedBy { block ->
+                        val cy = block.boundingBox?.centerY() ?: targetCenterY
+                        kotlin.math.abs(cy - targetCenterY)
+                    }
 
                 val config = extConfig
-                val roiOutcome = NumberParser.analyze(roiText, config)
+                val roiRawText = sortedRoiBlocks.joinToString("\n") { it.text }
+                val roiAllNumbers = NumberParser.parseAll(roiRawText, config)
+
+                // 面单扫描框内同时出现 2 个及以上不同号码时，进入多号码选择模式，绝不盲目自动拨打
+                if (roiAllNumbers.size >= 2) {
+                    onMultiCandidatesDetected(roiAllNumbers)
+                    return@addOnSuccessListener
+                }
+
+                val centerOutcome = pickBestOutcomeFromBlocks(sortedRoiBlocks.map { it.text }, config)
+                val roiCombinedOutcome = NumberParser.analyze(
+                    sortedRoiBlocks.joinToString(" ") { it.text },
+                    config
+                )
                 val fullOutcome = NumberParser.analyze(visionText.text, config)
 
-                // 严格优先分机号：无论在扫描框还是全图，只要识别到完整分机号就优先采用
+                // 严格优先分机号，且优先取最靠近扫描框中心的块
                 val finalOutcome = when {
-                    roiOutcome is ParseOutcome.Success && roiOutcome.number.hasExtension -> roiOutcome
+                    centerOutcome is ParseOutcome.Success && centerOutcome.number.hasExtension -> centerOutcome
+                    roiCombinedOutcome is ParseOutcome.Success && roiCombinedOutcome.number.hasExtension -> roiCombinedOutcome
                     fullOutcome is ParseOutcome.Success && fullOutcome.number.hasExtension -> fullOutcome
-                    roiOutcome is ParseOutcome.Diagnostic && roiOutcome.fallbackCandidate?.hasExtension == true -> roiOutcome
+                    centerOutcome is ParseOutcome.Diagnostic && centerOutcome.fallbackCandidate?.hasExtension == true -> centerOutcome
+                    roiCombinedOutcome is ParseOutcome.Diagnostic && roiCombinedOutcome.fallbackCandidate?.hasExtension == true -> roiCombinedOutcome
                     fullOutcome is ParseOutcome.Diagnostic && fullOutcome.fallbackCandidate?.hasExtension == true -> fullOutcome
-                    roiOutcome is ParseOutcome.Success -> roiOutcome
+                    centerOutcome is ParseOutcome.Success -> centerOutcome
+                    roiCombinedOutcome is ParseOutcome.Success -> roiCombinedOutcome
                     fullOutcome is ParseOutcome.Success -> fullOutcome
-                    roiOutcome is ParseOutcome.Diagnostic -> roiOutcome
+                    roiCombinedOutcome is ParseOutcome.Diagnostic -> roiCombinedOutcome
                     else -> fullOutcome
                 }
 
@@ -539,6 +660,114 @@ class MainActivity : AppCompatActivity() {
             .addOnCompleteListener {
                 imageProxy.close()
             }
+    }
+
+    /**
+     * 按距离中心由近到远逐块检测，优先返回离中心最近的完整分机号，其次是离中心最近的普通手机号。
+     */
+    private fun pickBestOutcomeFromBlocks(
+        blockTexts: List<String>,
+        config: ExtConfig
+    ): ParseOutcome {
+        var firstPlainSuccess: ParseOutcome.Success? = null
+        var firstExtDiagnostic: ParseOutcome.Diagnostic? = null
+        for (text in blockTexts) {
+            val outcome = NumberParser.analyze(text, config)
+            if (outcome is ParseOutcome.Success) {
+                if (outcome.number.hasExtension) return outcome
+                if (firstPlainSuccess == null) firstPlainSuccess = outcome
+            } else if (outcome is ParseOutcome.Diagnostic &&
+                outcome.fallbackCandidate?.hasExtension == true &&
+                firstExtDiagnostic == null
+            ) {
+                firstExtDiagnostic = outcome
+            }
+        }
+        return firstExtDiagnostic ?: firstPlainSuccess ?: ParseOutcome.Empty
+    }
+
+    private fun onMultiCandidatesDetected(candidates: List<ParsedNumber>) {
+        if (candidates == lastMultiCandidates) {
+            consecutiveMultiHits++
+        } else {
+            lastMultiCandidates = candidates
+            consecutiveMultiHits = 1
+        }
+
+        if (consecutiveMultiHits >= 2 && !isLocked) {
+            isLocked = true
+            lockedNumber = null
+            fallbackDialCandidate = null
+            currentDiagnostic = null
+            runOnUiThread {
+                vibrateShort()
+                binding.scanOverlay.setState(ScanState.LOCKED)
+                updateLastDialedBanner()
+                showMultiNumberBottomSheet(candidates)
+            }
+        }
+    }
+
+    private fun showMultiNumberBottomSheet(candidates: List<ParsedNumber>) {
+        multiNumberSheet?.dismiss()
+        val dialog = BottomSheetDialog(this)
+        val sheetBinding = BottomSheetMultiNumbersBinding.inflate(layoutInflater)
+        dialog.setContentView(sheetBinding.root)
+
+        sheetBinding.tvMultiTitle.text = "检测到 ${candidates.size} 个号码，请选择拨打"
+        var actionTaken = false
+
+        sheetBinding.btnMultiRescan.setOnClickListener {
+            actionTaken = true
+            dialog.dismiss()
+            resetScan(bufferMs = 600L)
+        }
+
+        val now = System.currentTimeMillis()
+        sheetBinding.containerMultiNumbers.removeAllViews()
+        for (item in candidates) {
+            val itemBinding = ItemMultiNumberBinding.inflate(
+                layoutInflater,
+                sheetBinding.containerMultiNumbers,
+                false
+            )
+            itemBinding.tvMultiPhone.text = item.phone
+            itemBinding.tvMultiExt.text = item.badgeText()
+
+            val lastTs = historyStore.findLastDialTimestamp(item)
+            val elapsedMs = if (lastTs != null) now - lastTs else null
+            if (elapsedMs != null && elapsedMs < REPEAT_COOLDOWN_MS) {
+                itemBinding.tvMultiSub.text = "⚠ ${formatElapsed(elapsedMs)}刚刚拨打过 · ${item.dialReadable(currentMode)}"
+                itemBinding.tvMultiSub.setTextColor(ContextCompat.getColor(this, R.color.status_warning))
+            } else {
+                itemBinding.tvMultiSub.text = "实际拨号：${item.dialReadable(currentMode)}"
+                itemBinding.tvMultiSub.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            }
+
+            itemBinding.layoutMultiText.setOnClickListener {
+                actionTaken = true
+                dialog.dismiss()
+                openInSystemDialer(item)
+                resetScan(bufferMs = 600L)
+            }
+
+            itemBinding.btnMultiDial.setOnClickListener {
+                actionTaken = true
+                dialog.dismiss()
+                dialNumber(item)
+            }
+
+            sheetBinding.containerMultiNumbers.addView(itemBinding.root)
+        }
+
+        dialog.setOnDismissListener {
+            if (!actionTaken && isLocked && lockedNumber == null) {
+                resetScan(bufferMs = 600L)
+            }
+        }
+
+        multiNumberSheet = dialog
+        dialog.show()
     }
 
     private fun onDiagnosticHint(reason: String?, fallback: ParsedNumber?) {
@@ -683,13 +912,13 @@ class MainActivity : AppCompatActivity() {
                 binding.tvStatusLabel.text = "⚠ 短时间重复识别（${ago}已拨打）"
                 binding.tvStatusLabel.setTextColor(ContextCompat.getColor(this, R.color.status_warning))
                 binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.status_warning))
-                binding.tvDialPreview.text = "实际拨号：${number.dialReadable(currentMode)}"
+                binding.tvDialPreview.text = "点号码去拨号盘修改 · ${number.dialReadable(currentMode)}"
                 binding.tvDialPreview.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
             } else {
                 binding.tvStatusLabel.text = if (number.hasExtension) "已识别分机号码" else "已识别普通手机号"
                 binding.tvStatusLabel.setTextColor(ContextCompat.getColor(this, R.color.status_green))
                 binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
-                binding.tvDialPreview.text = "实际拨号：${number.dialReadable(currentMode)}"
+                binding.tvDialPreview.text = "点号码去拨号盘修改 · ${number.dialReadable(currentMode)}"
                 binding.tvDialPreview.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
             }
 
@@ -708,11 +937,25 @@ class MainActivity : AppCompatActivity() {
         currentDiagnostic = null
         lastCandidate = null
         consecutiveHits = 0
+        lastMultiCandidates = emptyList()
+        consecutiveMultiHits = 0
         plainPhoneFirstSeenMs = 0L
         scanPausedUntilMs = if (bufferMs > 0L) System.currentTimeMillis() + bufferMs else 0L
         binding.scanOverlay.setState(ScanState.SCANNING)
         updateResultUi()
         updateLastDialedBanner()
+    }
+
+    /**
+     * 仅跳转到系统原生拨号盘并填入号码，方便用户自行修改个别数字后再拨打。
+     */
+    private fun openInSystemDialer(number: ParsedNumber, mode: DialMode = currentMode) {
+        val uri = Uri.parse(number.toTelUriString(mode))
+        try {
+            startActivity(Intent(Intent.ACTION_DIAL, uri))
+        } catch (e: Exception) {
+            Toast.makeText(this, "无法打开系统拨号盘：${e.localizedMessage}", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun dialNumber(number: ParsedNumber, mode: DialMode = currentMode) {

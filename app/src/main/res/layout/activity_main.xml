@@ -26,6 +26,68 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
+    <!-- 90 秒无操作省电待机遮罩（轻点任意处瞬间恢复相机） -->
+    <LinearLayout
+        android:id="@+id/idleOverlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="#E60F172A"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingHorizontal="32dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/topBar">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="已暂停相机以节省电量"
+            android:textColor="#FFFFFF"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_floating_pill"
+            android:paddingHorizontal="18dp"
+            android:paddingVertical="8dp"
+            android:text="轻点屏幕恢复扫描"
+            android:textColor="@color/aeon_magenta"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- 单手 1x / 2x 快捷变焦按钮 -->
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnZoom"
+        style="@style/Widget.Material3.Button.TonalButton"
+        android:layout_width="52dp"
+        android:layout_height="38dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="12dp"
+        android:insetTop="0dp"
+        android:insetBottom="0dp"
+        android:minWidth="0dp"
+        android:padding="0dp"
+        android:text="1x"
+        android:textColor="@color/text_primary"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        app:backgroundTint="#F2FFFFFF"
+        app:cornerRadius="19dp"
+        app:layout_constraintBottom_toTopOf="@id/cardLastDialed"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_goneMarginBottom="12dp"
+        app:strokeColor="#CBD5E1"
+        app:strokeWidth="1dp" />
+
     <!-- 顶部纯白品牌与快捷工具栏 -->
     <LinearLayout
         android:id="@+id/topBar"
@@ -236,12 +298,16 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
-        <!-- 识别结果卡片 -->
+        <!-- 识别结果卡片（点击直接跳转系统拨号盘修改号码） -->
         <LinearLayout
+            android:id="@+id/layoutResultCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_result_box"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackground"
             android:orientation="vertical"
             android:paddingHorizontal="14dp"
             android:paddingVertical="12dp">
