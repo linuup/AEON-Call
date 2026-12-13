@@ -298,17 +298,6 @@ class MainActivity : AppCompatActivity() {
             openInSystemDialer(target)
         }
 
-        // 中央大字确认卡片按钮事件
-        binding.layoutPopupNumber.setOnClickListener {
-            lockedNumber?.let { openInSystemDialer(it) }
-        }
-        binding.btnPopupRescan.setOnClickListener {
-            resetScan(bufferMs = 400L)
-        }
-        binding.btnPopupDial.setOnClickListener {
-            lockedNumber?.let { dialNumber(it) }
-        }
-
         // 单手 1x / 2x 一键变焦
         binding.btnZoom.setOnClickListener {
             toggleQuickZoom()
@@ -346,7 +335,7 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle("关于 AEON-Call")
             .setMessage(
-                "版本：v2.3.1\n" +
+                "版本：v2.3.2\n" +
                     "作者：Leo\n" +
                     "GitHub：$authorUrl\n\n" +
                     "离线实物扫码分机拨号工具"
@@ -455,7 +444,12 @@ class MainActivity : AppCompatActivity() {
         binding.previewView.setOnTouchListener { _, event ->
             scaleDetector.onTouchEvent(event)
             if (event.action == MotionEvent.ACTION_UP && !scaleDetector.isInProgress) {
-                focusAtPoint(event.x, event.y)
+                if (isLocked && lockedNumber != null) {
+                    // 单手快捷：锁定时轻点相机画面任意处直接重扫
+                    resetScan(bufferMs = 350L)
+                } else {
+                    focusAtPoint(event.x, event.y)
+                }
             }
             true
         }
@@ -1237,7 +1231,6 @@ class MainActivity : AppCompatActivity() {
     private fun updateResultUi() {
         val number = lockedNumber
         if (number == null) {
-            binding.cardRecognizedPopup.visibility = View.GONE
             val fallback = fallbackDialCandidate
             binding.tvStatusLabel.text = if (fallback != null) "候选号码（可手动拨打）" else "实时离线识别"
             binding.tvStatusLabel.setTextColor(
@@ -1245,18 +1238,23 @@ class MainActivity : AppCompatActivity() {
                 else ContextCompat.getColor(this, R.color.text_secondary)
             )
             if (fallback != null) {
-                binding.tvResultPhone.text = fallback.phone
+                binding.tvResultPhone.text = formatPhoneGrouped(fallback.phone)
+                binding.tvResultPhone.textSize = 18f
                 binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
                 binding.tvResultExt.text = fallback.badgeText()
+                binding.tvResultExt.textSize = 14f
                 binding.tvResultExt.visibility = View.VISIBLE
+                binding.layoutBottomActions.visibility = View.VISIBLE
+                binding.btnRescan.visibility = View.GONE
                 binding.btnDial.isEnabled = true
             } else {
                 binding.tvResultPhone.setText(R.string.status_scanning)
+                binding.tvResultPhone.textSize = 15f
                 binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
                 binding.tvResultExt.visibility = View.GONE
+                binding.layoutBottomActions.visibility = View.GONE
                 binding.btnDial.isEnabled = false
             }
-            binding.btnRescan.visibility = View.GONE
 
             val diag = currentDiagnostic
             if (diag != null) {
@@ -1267,26 +1265,23 @@ class MainActivity : AppCompatActivity() {
                 binding.tvDialPreview.visibility = View.GONE
             }
         } else {
-            binding.tvResultPhone.text = number.phone
+            // 识别锁定：底部号码自动放大为 21sp 3-4-4 分段大字 + 醒目分机徽章，大拇指按钮紧贴底边展开
+            binding.tvResultPhone.text = formatPhoneGrouped(number.phone)
+            binding.tvResultPhone.textSize = 21f
+            binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
             binding.tvResultExt.text = number.badgeText()
+            binding.tvResultExt.textSize = 16f
             binding.tvResultExt.visibility = View.VISIBLE
 
-            binding.tvStatusLabel.text = if (number.hasExtension) "已识别分机号码" else "已识别普通手机号"
+            binding.tvStatusLabel.text = if (number.hasExtension) "✓ 已识别分机号码" else "✓ 已识别普通手机号"
             binding.tvStatusLabel.setTextColor(ContextCompat.getColor(this, R.color.status_green))
-            binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
-            binding.tvDialPreview.text = "点号码去拨号盘修改 · ${number.dialReadable(currentMode)}"
+            binding.tvDialPreview.text = "点号码去拨号盘修改 · 点画面空白处重扫"
             binding.tvDialPreview.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-
             binding.tvDialPreview.visibility = View.VISIBLE
+
+            binding.layoutBottomActions.visibility = View.VISIBLE
             binding.btnRescan.visibility = View.VISIBLE
             binding.btnDial.isEnabled = true
-
-            // 同步弹出中央大字悬浮确认卡片（3-4-4 分段显示，小窗和全屏均一眼核对）
-            binding.tvPopupPhone.text = formatPhoneGrouped(number.phone)
-            binding.tvPopupExt.text = if (number.hasExtension) number.badgeText() else "普通手机号直拨"
-            binding.tvPopupStatus.text = if (number.hasExtension) "✓ 已识别分机号码" else "✓ 已识别普通手机号"
-            binding.tvPopupStatus.setTextColor(ContextCompat.getColor(this, R.color.status_green))
-            binding.cardRecognizedPopup.visibility = View.VISIBLE
         }
     }
 
