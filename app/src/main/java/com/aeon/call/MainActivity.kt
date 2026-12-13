@@ -5,8 +5,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.RectF
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,7 +23,6 @@ import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -68,16 +68,14 @@ class MainActivity : AppCompatActivity() {
         private const val RESUME_BUFFER_MS = 800L
         // 发起拨号后延迟退到后台的时间（毫秒），确保系统通话界面已正常接管
         private const val MINIMIZE_AFTER_DIAL_DELAY_MS = 180L
-        // 取消重复提醒后给用户移开镜头的缓冲时间（毫秒）
-        private const val CANCEL_RESCAN_BUFFER_MS = 1500L
         // OCR 分析帧间隔节流（毫秒），降低发热耗电同时保持流畅
         private const val ANALYZE_INTERVAL_MS = 150L
         // 诊断提示刷新防抖间隔（毫秒），防止画面微动导致文字频繁闪烁
         private const val DIAGNOSTIC_UPDATE_INTERVAL_MS = 500L
         // 普通手机号（无分机）必须稳定持续的最短时间（毫秒），给分机号绝对优先权
         private const val PLAIN_PHONE_CONFIRM_MS = 1100L
-        // 滑动窗口投票容量（最近 6 帧内累计命中即可锁定，抗热敏纸偶发抖动错读）
-        private const val VOTE_WINDOW_SIZE = 6
+        // 非阻塞重复提醒防连震间隔（毫秒），对着同一张旧纸时不持续狂震
+        private const val REPEAT_VIBRATE_COOLDOWN_MS = 3000L
         // 90 秒无操作自动暂停相机省电
         private const val IDLE_PAUSE_TIMEOUT_MS = 90 * 1000L
     }
@@ -105,23 +103,20 @@ class MainActivity : AppCompatActivity() {
     private var lastAnalyzeTimeMs = 0L
     private var lastDiagnosticTimeMs = 0L
 
-    private var lastCandidate: ParsedNumber? = null
-    private var consecutiveHits = 0
-    private val recentHitsWindow = ArrayDeque<ParsedNumber>()
+    private val voteConsensus = VoteConsensus(plainConfirmMs = PLAIN_PHONE_CONFIRM_MS)
     private var lastMultiCandidates: List<ParsedNumber> = emptyList()
     private var consecutiveMultiHits = 0
-    private var plainPhoneFirstSeenMs = 0L
     private var lockedNumber: ParsedNumber? = null
     private var fallbackDialCandidate: ParsedNumber? = null
-    private var isLockedDuplicate = false
-    private var lockedDuplicateAgoText: String? = null
     private var currentDiagnostic: String? = null
+    private var lastRepeatVibrateMs = 0L
+    private var activeRepeatBannerNumber: ParsedNumber? = null
 
     private var justDialed = false
     private var lastDialBannerDismissed = false
-    private var repeatDialog: AlertDialog? = null
     private var historySheet: BottomSheetDialog? = null
     private var multiNumberSheet: BottomSheetDialog? = null
+    private var toneGenerator: ToneGenerator? = null
 
     private var currentMode: DialMode = DialMode.AUTO_4S
     private var extConfig: ExtConfig = ExtConfig(digits = 0, appendHash = true)
@@ -238,9 +233,11 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         idleHandler.removeCallbacks(idlePauseRunnable)
-        repeatDialog?.dismiss()
         historySheet?.dismiss()
         multiNumberSheet?.dismiss()
+        toneGenerator?.release()
+        toneGenerator = null
+        cameraProviderRef?.unbindAll()
         cameraExecutor.shutdown()
         textRecognizer.close()
     }
@@ -301,6 +298,17 @@ class MainActivity : AppCompatActivity() {
             openInSystemDialer(target)
         }
 
+        // 中央大字确认卡片按钮事件
+        binding.layoutPopupNumber.setOnClickListener {
+            lockedNumber?.let { openInSystemDialer(it) }
+        }
+        binding.btnPopupRescan.setOnClickListener {
+            resetScan(bufferMs = 400L)
+        }
+        binding.btnPopupDial.setOnClickListener {
+            lockedNumber?.let { dialNumber(it) }
+        }
+
         // 单手 1x / 2x 一键变焦
         binding.btnZoom.setOnClickListener {
             toggleQuickZoom()
@@ -317,10 +325,17 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnLastDismiss.setOnClickListener {
             lastDialBannerDismissed = true
+            activeRepeatBannerNumber = null
             binding.cardLastDialed.visibility = View.GONE
         }
 
         binding.btnLastRedial.setOnClickListener {
+            val repeatTarget = activeRepeatBannerNumber
+            if (repeatTarget != null) {
+                activeRepeatBannerNumber = null
+                dialNumber(repeatTarget, currentMode)
+                return@setOnClickListener
+            }
             val latest = historyStore.getRecords().firstOrNull() ?: return@setOnClickListener
             dialNumber(latest.toParsedNumber(), latest.dialMode())
         }
@@ -331,7 +346,7 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle("关于 AEON-Call")
             .setMessage(
-                "版本：v2.3.0\n" +
+                "版本：v2.3.1\n" +
                     "作者：Leo\n" +
                     "GitHub：$authorUrl\n\n" +
                     "离线实物扫码分机拨号工具"
@@ -523,8 +538,11 @@ class MainActivity : AppCompatActivity() {
         }
         val elapsedMs = (System.currentTimeMillis() - latest.timestamp).coerceAtLeast(0L)
         val timeText = formatLastBannerTime(elapsedMs)
+        activeRepeatBannerNumber = null
         binding.tvLastDialLabel.text = "上次($timeText)"
+        binding.tvLastDialLabel.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
         binding.tvLastDialNumber.text = latest.toParsedNumber().displayText()
+        binding.btnLastRedial.text = getString(R.string.history_redial)
         binding.cardLastDialed.visibility = View.VISIBLE
         binding.cardLastDialed.post {
             val topEdge = binding.topBar.bottom
@@ -660,6 +678,8 @@ class MainActivity : AppCompatActivity() {
                     preview,
                     imageAnalysis
                 )
+                // 压低约 -0.5EV 曝光补偿，从硬件源头压住热敏白纸强光过曝，让淡墨字迹更实
+                camera?.let { applyThermalExposureCompensation(it) }
                 // 恢复上次变焦倍率
                 camera?.cameraControl?.setZoomRatio(currentZoomRatio)
                 updateZoomButtonText(currentZoomRatio)
@@ -675,6 +695,23 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "相机启动失败：${e.localizedMessage}", Toast.LENGTH_LONG).show()
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    /**
+     * 针对热敏白纸强光反光场景，自动微压约 -0.5EV 曝光，防止淡墨笔画被过曝吃掉。
+     */
+    private fun applyThermalExposureCompensation(cam: Camera) {
+        try {
+            val state = cam.cameraInfo.exposureState
+            if (!state.isExposureCompensationSupported) return
+            val stepEv = state.exposureCompensationStep.toFloat()
+            if (stepEv <= 0f) return
+            val targetIdx = Math.round(-0.5f / stepEv)
+                .coerceIn(state.exposureCompensationRange.lower, state.exposureCompensationRange.upper)
+            cam.cameraControl.setExposureCompensationIndex(targetIdx)
+        } catch (_: Exception) {
+            // 忽略不支持的设备
+        }
     }
 
     @OptIn(ExperimentalGetImage::class)
@@ -707,9 +744,9 @@ class MainActivity : AppCompatActivity() {
         val centerRatio = binding.scanOverlay.getScanCenterYRatio()
         val config = extConfig
 
-        // 通道 1（快通道）：直接用原图识别；若未识别出完整分机号，再自动触发通道 2（热敏 ROI 增强）
+        // 通道 1（快通道）：回调显式指定在 cameraExecutor 后台线程运行，绝不阻塞 UI 主线程
         textRecognizer.process(inputImage)
-            .addOnSuccessListener { visionText ->
+            .addOnSuccessListener(cameraExecutor) { visionText ->
                 val fastEval = evaluateVisionText(
                     visionText,
                     uprightWidth,
@@ -726,7 +763,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (fastEval.outcome is ParseOutcome.Success && fastEval.outcome.number.hasExtension) {
                     imageProxy.close()
-                    onCandidateDetected(fastEval.outcome.number, fastEval.highlightNormRect)
+                    onCandidateDetected(
+                        candidate = fastEval.outcome.number,
+                        confidence = fastEval.confidence,
+                        highlightRect = fastEval.highlightNormRect
+                    )
                     return@addOnSuccessListener
                 }
 
@@ -743,12 +784,12 @@ class MainActivity : AppCompatActivity() {
                 imageProxy.close()
 
                 if (enhancedBitmap == null) {
-                    dispatchSingleOutcome(fastEval.outcome, fastEval.highlightNormRect)
+                    dispatchSingleOutcome(fastEval.outcome, fastEval.confidence, fastEval.highlightNormRect)
                     return@addOnSuccessListener
                 }
 
                 textRecognizer.process(InputImage.fromBitmap(enhancedBitmap, 0))
-                    .addOnSuccessListener { enhancedText ->
+                    .addOnSuccessListener(cameraExecutor) { enhancedText ->
                         val enhancedLines = extractAllLines(enhancedText)
                         val enhancedReadingText = buildReadingOrderText(enhancedLines)
                         val enhancedMulti = NumberParser.parseAll(enhancedReadingText, config)
@@ -757,16 +798,21 @@ class MainActivity : AppCompatActivity() {
                             return@addOnSuccessListener
                         }
                         val enhancedOutcome = NumberParser.analyze(enhancedReadingText, config)
-                        val chosen = chooseBetterOutcome(fastEval.outcome, enhancedOutcome)
-                        val chosenRect = if (chosen === fastEval.outcome) {
-                            fastEval.highlightNormRect
+                        val enhancedConf = if (enhancedOutcome is ParseOutcome.Success) {
+                            estimateConfidenceForNumber(enhancedLines, enhancedOutcome.number)
                         } else {
-                            null
+                            0.80f
                         }
-                        dispatchSingleOutcome(chosen, chosenRect)
+                        val chosen = chooseBetterOutcome(fastEval.outcome, enhancedOutcome)
+                        val useFast = chosen === fastEval.outcome
+                        dispatchSingleOutcome(
+                            outcome = chosen,
+                            confidence = if (useFast) fastEval.confidence else enhancedConf,
+                            highlightRect = if (useFast) fastEval.highlightNormRect else null
+                        )
                     }
                     .addOnFailureListener {
-                        dispatchSingleOutcome(fastEval.outcome, fastEval.highlightNormRect)
+                        dispatchSingleOutcome(fastEval.outcome, fastEval.confidence, fastEval.highlightNormRect)
                     }
                     .addOnCompleteListener {
                         enhancedBitmap.recycle()
@@ -783,6 +829,7 @@ class MainActivity : AppCompatActivity() {
     private data class FrameEvaluation(
         val multiNumbers: List<ParsedNumber>,
         val outcome: ParseOutcome,
+        val confidence: Float = 0.80f,
         val highlightNormRect: RectF? = null
     )
 
@@ -844,7 +891,27 @@ class MainActivity : AppCompatActivity() {
         } else {
             null
         }
-        return FrameEvaluation(emptyList(), bestOutcome, highlightRect)
+        val confidence = if (bestOutcome is ParseOutcome.Success) {
+            estimateConfidenceForNumber(allLines, bestOutcome.number)
+        } else {
+            0.80f
+        }
+        return FrameEvaluation(emptyList(), bestOutcome, confidence, highlightRect)
+    }
+
+    /**
+     * 读取 ML Kit 匹配行的真实置信度（0f..1f），供加权投票与低置信度糊帧过滤使用。
+     */
+    private fun estimateConfidenceForNumber(lines: List<Text.Line>, number: ParsedNumber): Float {
+        val phoneTail = number.phone.takeLast(6)
+        val ext = number.ext
+        val confs = lines.mapNotNull { line ->
+            val digitsOnly = line.text.filter { it.isDigit() }
+            val matched = digitsOnly.contains(phoneTail) || (ext != null && digitsOnly.contains(ext))
+            if (matched && line.confidence > 0.01f) line.confidence else null
+        }
+        if (confs.isEmpty()) return 0.82f
+        return confs.average().toFloat().coerceIn(0f, 1f)
     }
 
     private fun findHighlightRectForNumber(
@@ -934,9 +1001,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun dispatchSingleOutcome(outcome: ParseOutcome, highlightRect: RectF? = null) {
+    private fun dispatchSingleOutcome(
+        outcome: ParseOutcome,
+        confidence: Float = 0.80f,
+        highlightRect: RectF? = null
+    ) {
         when (outcome) {
-            is ParseOutcome.Success -> onCandidateDetected(outcome.number, highlightRect)
+            is ParseOutcome.Success -> onCandidateDetected(outcome.number, confidence, highlightRect)
             is ParseOutcome.Diagnostic -> onDiagnosticHint(
                 reason = outcome.reason,
                 fallback = outcome.fallbackCandidate
@@ -984,6 +1055,7 @@ class MainActivity : AppCompatActivity() {
             currentDiagnostic = null
             runOnUiThread {
                 vibrateShort()
+                playScanSuccessBeep()
                 binding.scanOverlay.setState(ScanState.LOCKED)
                 updateLastDialedBanner()
                 showMultiNumberBottomSheet(candidates)
@@ -1068,94 +1140,93 @@ class MainActivity : AppCompatActivity() {
         fallbackDialCandidate = fallback
         runOnUiThread {
             if (!isLocked) {
+                binding.scanOverlay.setState(ScanState.SCANNING)
                 updateResultUi()
             }
         }
     }
 
-    private fun onCandidateDetected(candidate: ParsedNumber, highlightRect: RectF? = null) {
+    private fun onCandidateDetected(
+        candidate: ParsedNumber,
+        confidence: Float = 0.80f,
+        highlightRect: RectF? = null
+    ) {
         val now = System.currentTimeMillis()
-        // 6 帧滑动窗口投票：允许热敏模糊纸张中间夹杂 1~2 帧偶发错读，不重置全部进度
-        recentHitsWindow.addLast(candidate)
-        while (recentHitsWindow.size > VOTE_WINDOW_SIZE) {
-            recentHitsWindow.removeFirst()
-        }
-        val windowVotes = recentHitsWindow.count { it == candidate }
-
-        if (candidate == lastCandidate) {
-            consecutiveHits++
-        } else {
-            lastCandidate = candidate
-            consecutiveHits = 1
-            plainPhoneFirstSeenMs = if (!candidate.hasExtension) now else 0L
-        }
-
-        // 带分机号：最近 6 帧累计出现 2 次即锁定；普通手机号：累计 4 次且稳定满 1.1 秒才自动锁定
-        val readyToLock = if (candidate.hasExtension) {
-            windowVotes >= 2
-        } else {
+        if (!candidate.hasExtension) {
             fallbackDialCandidate = candidate
             if (now - lastDiagnosticTimeMs >= 300L) {
                 lastDiagnosticTimeMs = now
                 currentDiagnostic = "已识别主号 ${candidate.phone}，等待确认有无分机（可直接点拨打）"
                 runOnUiThread { if (!isLocked) updateResultUi() }
             }
-            windowVotes >= 4 && (now - plainPhoneFirstSeenMs) >= PLAIN_PHONE_CONFIRM_MS
         }
 
-        if (readyToLock && !isLocked) {
-            isLocked = true
-            lockedNumber = candidate
-            fallbackDialCandidate = null
-            currentDiagnostic = null
-            recentHitsWindow.clear()
+        val consensusNumber = voteConsensus.submit(candidate, confidence, now) ?: return
+        if (isLocked) return
 
-            val lastDialTime = historyStore.findLastDialTimestamp(candidate)
-            val elapsedMs = if (lastDialTime != null) now - lastDialTime else null
-            val isRecentRepeat = elapsedMs != null && elapsedMs < REPEAT_COOLDOWN_MS
+        val lastDialTime = historyStore.findLastDialTimestamp(consensusNumber)
+        val elapsedMs = if (lastDialTime != null) now - lastDialTime else null
+        val isRecentRepeat = elapsedMs != null && elapsedMs < REPEAT_COOLDOWN_MS
 
+        if (isRecentRepeat && elapsedMs != null) {
+            // 非阻塞重复提醒：绝不弹窗、绝不锁死相机！直接移开扫下一张单即可继续，想重拨点底部浮条即可
+            val agoText = formatElapsed(elapsedMs)
+            voteConsensus.reset()
             runOnUiThread {
-                if (isRecentRepeat && elapsedMs != null) {
-                    val agoText = formatElapsed(elapsedMs)
-                    isLockedDuplicate = true
-                    lockedDuplicateAgoText = agoText
-                    vibrateDoubleWarning()
-                    binding.scanOverlay.setState(ScanState.DUPLICATE_WARNING)
-                    binding.scanOverlay.setHighlightRect(highlightRect)
-                    updateResultUi()
-                    updateLastDialedBanner()
-                    showRepeatConfirmDialog(candidate, agoText)
-                } else {
-                    isLockedDuplicate = false
-                    lockedDuplicateAgoText = null
-                    vibrateShort()
-                    binding.scanOverlay.setState(ScanState.LOCKED)
-                    binding.scanOverlay.setHighlightRect(highlightRect)
-                    updateResultUi()
-                    updateLastDialedBanner()
-                    if (autoDialEnabled) {
-                        dialNumber(candidate)
-                    }
+                if (!isLocked) {
+                    showNonBlockingRepeatHint(consensusNumber, agoText, highlightRect)
                 }
+            }
+            return
+        }
+
+        // 正常新号码锁定
+        isLocked = true
+        lockedNumber = consensusNumber
+        fallbackDialCandidate = null
+        currentDiagnostic = null
+        activeRepeatBannerNumber = null
+        voteConsensus.reset()
+
+        runOnUiThread {
+            vibrateShort()
+            playScanSuccessBeep()
+            binding.scanOverlay.setState(ScanState.LOCKED)
+            binding.scanOverlay.setHighlightRect(highlightRect)
+            updateResultUi()
+            updateLastDialedBanner()
+            if (autoDialEnabled) {
+                dialNumber(consensusNumber)
             }
         }
     }
 
-    private fun showRepeatConfirmDialog(number: ParsedNumber, agoText: String) {
-        repeatDialog?.dismiss()
-        repeatDialog = MaterialAlertDialogBuilder(this)
-            .setTitle("重复号码提醒")
-            .setMessage(
-                "该号码在 $agoText 刚刚拨打过：\n\n${number.displayText()}\n\n是否再次拨打？"
-            )
-            .setNegativeButton("取消并重扫") { _, _ ->
-                resetScan(bufferMs = CANCEL_RESCAN_BUFFER_MS)
-            }
-            .setPositiveButton("再次拨打") { _, _ ->
-                dialNumber(number)
-            }
-            .setCancelable(true)
-            .show()
+    /**
+     * 非阻塞式重复号码提醒：不锁死相机、不弹模态框。
+     * 用户移开镜头扫新单即可无缝继续；如果确实要重拨，点浮条上的「仍要重拨」即可。
+     */
+    private fun showNonBlockingRepeatHint(
+        number: ParsedNumber,
+        agoText: String,
+        highlightRect: RectF?
+    ) {
+        val now = System.currentTimeMillis()
+        if (now - lastRepeatVibrateMs >= REPEAT_VIBRATE_COOLDOWN_MS) {
+            lastRepeatVibrateMs = now
+            vibrateDoubleWarning()
+        }
+        activeRepeatBannerNumber = number
+        lastDialBannerDismissed = false
+        binding.tvLastDialLabel.text = "⚠ 刚打过($agoText)"
+        binding.tvLastDialLabel.setTextColor(ContextCompat.getColor(this, R.color.status_warning))
+        binding.tvLastDialNumber.text = number.displayText()
+        binding.btnLastRedial.text = "仍要重拨"
+        binding.cardLastDialed.visibility = View.VISIBLE
+
+        binding.tvStatusLabel.text = "已跳过刚拨过的号码 · 对准新单继续扫"
+        binding.tvStatusLabel.setTextColor(ContextCompat.getColor(this, R.color.status_warning))
+        binding.scanOverlay.setState(ScanState.DUPLICATE_WARNING)
+        binding.scanOverlay.setHighlightRect(highlightRect)
     }
 
     private fun formatElapsed(elapsedMs: Long): String {
@@ -1166,6 +1237,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateResultUi() {
         val number = lockedNumber
         if (number == null) {
+            binding.cardRecognizedPopup.visibility = View.GONE
             val fallback = fallbackDialCandidate
             binding.tvStatusLabel.text = if (fallback != null) "候选号码（可手动拨打）" else "实时离线识别"
             binding.tvStatusLabel.setTextColor(
@@ -1199,24 +1271,49 @@ class MainActivity : AppCompatActivity() {
             binding.tvResultExt.text = number.badgeText()
             binding.tvResultExt.visibility = View.VISIBLE
 
-            if (isLockedDuplicate) {
-                val ago = lockedDuplicateAgoText ?: "刚刚"
-                binding.tvStatusLabel.text = "⚠ 短时间重复识别（${ago}已拨打）"
-                binding.tvStatusLabel.setTextColor(ContextCompat.getColor(this, R.color.status_warning))
-                binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.status_warning))
-                binding.tvDialPreview.text = "点号码去拨号盘修改 · ${number.dialReadable(currentMode)}"
-                binding.tvDialPreview.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-            } else {
-                binding.tvStatusLabel.text = if (number.hasExtension) "已识别分机号码" else "已识别普通手机号"
-                binding.tvStatusLabel.setTextColor(ContextCompat.getColor(this, R.color.status_green))
-                binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
-                binding.tvDialPreview.text = "点号码去拨号盘修改 · ${number.dialReadable(currentMode)}"
-                binding.tvDialPreview.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-            }
+            binding.tvStatusLabel.text = if (number.hasExtension) "已识别分机号码" else "已识别普通手机号"
+            binding.tvStatusLabel.setTextColor(ContextCompat.getColor(this, R.color.status_green))
+            binding.tvResultPhone.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+            binding.tvDialPreview.text = "点号码去拨号盘修改 · ${number.dialReadable(currentMode)}"
+            binding.tvDialPreview.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
 
             binding.tvDialPreview.visibility = View.VISIBLE
             binding.btnRescan.visibility = View.VISIBLE
             binding.btnDial.isEnabled = true
+
+            // 同步弹出中央大字悬浮确认卡片（3-4-4 分段显示，小窗和全屏均一眼核对）
+            binding.tvPopupPhone.text = formatPhoneGrouped(number.phone)
+            binding.tvPopupExt.text = if (number.hasExtension) number.badgeText() else "普通手机号直拨"
+            binding.tvPopupStatus.text = if (number.hasExtension) "✓ 已识别分机号码" else "✓ 已识别普通手机号"
+            binding.tvPopupStatus.setTextColor(ContextCompat.getColor(this, R.color.status_green))
+            binding.cardRecognizedPopup.visibility = View.VISIBLE
+        }
+    }
+
+    private fun formatPhoneGrouped(phone: String): String {
+        val digits = phone.filter { it.isDigit() }
+        return if (digits.length == 11) {
+            "${digits.substring(0, 3)} ${digits.substring(3, 7)} ${digits.substring(7, 11)}"
+        } else {
+            digits
+        }
+    }
+
+    /**
+     * 扫码枪式清脆“滴”一声提示音（仅在手机非静音/非纯震动模式时播放）。
+     */
+    private fun playScanSuccessBeep() {
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (audioManager != null && audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
+                return
+            }
+            if (toneGenerator == null) {
+                toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
+            }
+            toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
+        } catch (_: Exception) {
+            // 某些设备音频占用时静默忽略，不影响震动与拨号
         }
     }
 
@@ -1224,15 +1321,11 @@ class MainActivity : AppCompatActivity() {
         isLocked = false
         lockedNumber = null
         fallbackDialCandidate = null
-        isLockedDuplicate = false
-        lockedDuplicateAgoText = null
+        activeRepeatBannerNumber = null
         currentDiagnostic = null
-        lastCandidate = null
-        consecutiveHits = 0
-        recentHitsWindow.clear()
+        voteConsensus.reset()
         lastMultiCandidates = emptyList()
         consecutiveMultiHits = 0
-        plainPhoneFirstSeenMs = 0L
         scanPausedUntilMs = if (bufferMs > 0L) System.currentTimeMillis() + bufferMs else 0L
         binding.scanOverlay.setState(ScanState.SCANNING)
         updateResultUi()
