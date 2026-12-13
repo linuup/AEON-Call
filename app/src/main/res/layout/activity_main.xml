@@ -412,7 +412,7 @@
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:text="AEON-Call v2.2.1 · by Leo (github.com/linuup)"
+            android:text="AEON-Call v2.3.0 · by Leo (github.com/linuup)"
             android:textColor="@color/text_secondary"
             android:textSize="10sp" />
 

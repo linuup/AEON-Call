@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AEON-Call</string>
-    <string name="hint_align_number">对准手机号（支持分机或直拨）· 点击对焦</string>
+    <string name="hint_align_number">对准号码自动识别 · 点击屏幕对焦</string>
     <string name="status_scanning">等待扫描号码…</string>
     <string name="btn_dial">立即拨打</string>
     <string name="btn_rescan">重扫</string>

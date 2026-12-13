@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -50,6 +51,7 @@ import com.aeon.call.databinding.ItemMultiNumberBinding
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
@@ -74,6 +76,8 @@ class MainActivity : AppCompatActivity() {
         private const val DIAGNOSTIC_UPDATE_INTERVAL_MS = 500L
         // 普通手机号（无分机）必须稳定持续的最短时间（毫秒），给分机号绝对优先权
         private const val PLAIN_PHONE_CONFIRM_MS = 1100L
+        // 滑动窗口投票容量（最近 6 帧内累计命中即可锁定，抗热敏纸偶发抖动错读）
+        private const val VOTE_WINDOW_SIZE = 6
         // 90 秒无操作自动暂停相机省电
         private const val IDLE_PAUSE_TIMEOUT_MS = 90 * 1000L
     }
@@ -103,6 +107,7 @@ class MainActivity : AppCompatActivity() {
 
     private var lastCandidate: ParsedNumber? = null
     private var consecutiveHits = 0
+    private val recentHitsWindow = ArrayDeque<ParsedNumber>()
     private var lastMultiCandidates: List<ParsedNumber> = emptyList()
     private var consecutiveMultiHits = 0
     private var plainPhoneFirstSeenMs = 0L
@@ -119,7 +124,7 @@ class MainActivity : AppCompatActivity() {
     private var multiNumberSheet: BottomSheetDialog? = null
 
     private var currentMode: DialMode = DialMode.AUTO_4S
-    private var extConfig: ExtConfig = ExtConfig(digits = 3, appendHash = true)
+    private var extConfig: ExtConfig = ExtConfig(digits = 0, appendHash = true)
     private var autoDialEnabled = false
 
     private val prefs by lazy { getSharedPreferences("ext_dial_prefs", Context.MODE_PRIVATE) }
@@ -244,7 +249,8 @@ class MainActivity : AppCompatActivity() {
         val savedModeName = prefs.getString("dial_mode", DialMode.AUTO_4S.name)
         currentMode = DialMode.entries.firstOrNull { it.name == savedModeName } ?: DialMode.AUTO_4S
         autoDialEnabled = prefs.getBoolean("auto_dial", false)
-        val savedDigits = prefs.getInt("ext_digits", 3)
+        // 默认 0（不限 2~6 位），开箱同时兼容 3 位与 4 位分机号
+        val savedDigits = prefs.getInt("ext_digits", 0)
         val savedHash = prefs.getBoolean("ext_append_hash", true)
         extConfig = ExtConfig(digits = savedDigits, appendHash = savedHash)
     }
@@ -325,7 +331,7 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle("关于 AEON-Call")
             .setMessage(
-                "版本：v2.2.1\n" +
+                "版本：v2.3.0\n" +
                     "作者：Leo\n" +
                     "GitHub：$authorUrl\n\n" +
                     "离线实物扫码分机拨号工具"
@@ -625,11 +631,11 @@ class MainActivity : AppCompatActivity() {
                 it.setSurfaceProvider(binding.previewView.surfaceProvider)
             }
 
-            // 提升分析分辨率至 720p，显著增强纸面小字号数字识别率
+            // 提升分析分辨率至 1080p，显著增强热敏小票细小数字与断针笔画识别率
             val resolutionSelector = ResolutionSelector.Builder()
                 .setResolutionStrategy(
                     ResolutionStrategy(
-                        Size(1280, 720),
+                        Size(1920, 1080),
                         ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                     )
                 )
@@ -688,74 +694,255 @@ class MainActivity : AppCompatActivity() {
 
         val rotation = imageProxy.imageInfo.rotationDegrees
         val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
+        val uprightWidth = if (rotation == 90 || rotation == 270) {
+            imageProxy.height
+        } else {
+            imageProxy.width
+        }
         val uprightHeight = if (rotation == 90 || rotation == 270) {
             imageProxy.width
         } else {
             imageProxy.height
         }
+        val centerRatio = binding.scanOverlay.getScanCenterYRatio()
+        val config = extConfig
 
+        // 通道 1（快通道）：直接用原图识别；若未识别出完整分机号，再自动触发通道 2（热敏 ROI 增强）
         textRecognizer.process(inputImage)
             .addOnSuccessListener { visionText ->
-                val centerRatio = binding.scanOverlay.getScanCenterYRatio()
-                val minY = (uprightHeight * (centerRatio - 0.24f).coerceAtLeast(0.05f)).toInt()
-                val maxY = (uprightHeight * (centerRatio + 0.24f).coerceAtMost(0.95f)).toInt()
-                val targetCenterY = (uprightHeight * centerRatio).toInt()
+                val fastEval = evaluateVisionText(
+                    visionText,
+                    uprightWidth,
+                    uprightHeight,
+                    centerRatio,
+                    config
+                )
 
-                // 按距离扫描框正中心由近到远排序，实现“指哪打哪”中心优先识别
-                val sortedRoiBlocks = visionText.textBlocks
-                    .filter { block ->
-                        val box = block.boundingBox ?: return@filter true
-                        box.centerY() in minY..maxY
-                    }
-                    .sortedBy { block ->
-                        val cy = block.boundingBox?.centerY() ?: targetCenterY
-                        kotlin.math.abs(cy - targetCenterY)
-                    }
-
-                val config = extConfig
-                val roiRawText = sortedRoiBlocks.joinToString("\n") { it.text }
-                val roiAllNumbers = NumberParser.parseAll(roiRawText, config)
-
-                // 面单扫描框内同时出现 2 个及以上不同号码时，进入多号码选择模式，绝不盲目自动拨打
-                if (roiAllNumbers.size >= 2) {
-                    onMultiCandidatesDetected(roiAllNumbers)
+                // 快通道已拿到多号码或完整分机号，直接采用并立即释放帧
+                if (fastEval.multiNumbers.size >= 2) {
+                    imageProxy.close()
+                    onMultiCandidatesDetected(fastEval.multiNumbers)
+                    return@addOnSuccessListener
+                }
+                if (fastEval.outcome is ParseOutcome.Success && fastEval.outcome.number.hasExtension) {
+                    imageProxy.close()
+                    onCandidateDetected(fastEval.outcome.number, fastEval.highlightNormRect)
                     return@addOnSuccessListener
                 }
 
-                val centerOutcome = pickBestOutcomeFromBlocks(sortedRoiBlocks.map { it.text }, config)
-                val roiCombinedOutcome = NumberParser.analyze(
-                    sortedRoiBlocks.joinToString(" ") { it.text },
-                    config
-                )
-                val fullOutcome = NumberParser.analyze(visionText.text, config)
-
-                // 严格优先分机号，且优先取最靠近扫描框中心的块
-                val finalOutcome = when {
-                    centerOutcome is ParseOutcome.Success && centerOutcome.number.hasExtension -> centerOutcome
-                    roiCombinedOutcome is ParseOutcome.Success && roiCombinedOutcome.number.hasExtension -> roiCombinedOutcome
-                    fullOutcome is ParseOutcome.Success && fullOutcome.number.hasExtension -> fullOutcome
-                    centerOutcome is ParseOutcome.Diagnostic && centerOutcome.fallbackCandidate?.hasExtension == true -> centerOutcome
-                    roiCombinedOutcome is ParseOutcome.Diagnostic && roiCombinedOutcome.fallbackCandidate?.hasExtension == true -> roiCombinedOutcome
-                    fullOutcome is ParseOutcome.Diagnostic && fullOutcome.fallbackCandidate?.hasExtension == true -> fullOutcome
-                    centerOutcome is ParseOutcome.Success -> centerOutcome
-                    roiCombinedOutcome is ParseOutcome.Success -> roiCombinedOutcome
-                    fullOutcome is ParseOutcome.Success -> fullOutcome
-                    roiCombinedOutcome is ParseOutcome.Diagnostic -> roiCombinedOutcome
-                    else -> fullOutcome
-                }
-
-                when (finalOutcome) {
-                    is ParseOutcome.Success -> onCandidateDetected(finalOutcome.number)
-                    is ParseOutcome.Diagnostic -> onDiagnosticHint(
-                        reason = finalOutcome.reason,
-                        fallback = finalOutcome.fallbackCandidate
+                // 通道 2（热敏增强通道）：在关闭 imageProxy 前同步提取 ROI 增强图，随后立刻释放帧
+                val enhancedBitmap = if (!isLocked) {
+                    ThermalImageEnhancer.extractEnhancedRoiBitmap(
+                        imageProxy = imageProxy,
+                        centerYRatio = centerRatio,
+                        halfHeightRatio = 0.28f
                     )
-                    is ParseOutcome.Empty -> onDiagnosticHint(reason = null, fallback = null)
+                } else {
+                    null
                 }
+                imageProxy.close()
+
+                if (enhancedBitmap == null) {
+                    dispatchSingleOutcome(fastEval.outcome, fastEval.highlightNormRect)
+                    return@addOnSuccessListener
+                }
+
+                textRecognizer.process(InputImage.fromBitmap(enhancedBitmap, 0))
+                    .addOnSuccessListener { enhancedText ->
+                        val enhancedLines = extractAllLines(enhancedText)
+                        val enhancedReadingText = buildReadingOrderText(enhancedLines)
+                        val enhancedMulti = NumberParser.parseAll(enhancedReadingText, config)
+                        if (enhancedMulti.size >= 2) {
+                            onMultiCandidatesDetected(enhancedMulti)
+                            return@addOnSuccessListener
+                        }
+                        val enhancedOutcome = NumberParser.analyze(enhancedReadingText, config)
+                        val chosen = chooseBetterOutcome(fastEval.outcome, enhancedOutcome)
+                        val chosenRect = if (chosen === fastEval.outcome) {
+                            fastEval.highlightNormRect
+                        } else {
+                            null
+                        }
+                        dispatchSingleOutcome(chosen, chosenRect)
+                    }
+                    .addOnFailureListener {
+                        dispatchSingleOutcome(fastEval.outcome, fastEval.highlightNormRect)
+                    }
+                    .addOnCompleteListener {
+                        enhancedBitmap.recycle()
+                    }
             }
-            .addOnCompleteListener {
+            .addOnFailureListener {
                 imageProxy.close()
             }
+            .addOnCanceledListener {
+                imageProxy.close()
+            }
+    }
+
+    private data class FrameEvaluation(
+        val multiNumbers: List<ParsedNumber>,
+        val outcome: ParseOutcome,
+        val highlightNormRect: RectF? = null
+    )
+
+    private fun evaluateVisionText(
+        visionText: Text,
+        uprightWidth: Int,
+        uprightHeight: Int,
+        centerRatio: Float,
+        config: ExtConfig
+    ): FrameEvaluation {
+        val minY = (uprightHeight * (centerRatio - 0.26f).coerceAtLeast(0.04f)).toInt()
+        val maxY = (uprightHeight * (centerRatio + 0.26f).coerceAtMost(0.96f)).toInt()
+        val targetCenterY = (uprightHeight * centerRatio).toInt()
+
+        val allLines = extractAllLines(visionText)
+        val roiLines = allLines.filter { line ->
+            val box = line.boundingBox ?: return@filter true
+            box.centerY() in minY..maxY
+        }
+
+        // 严格按自然阅读顺序（从上到下、同行从左到右）拼接，彻底解决“转 + 换行分机号”顺序错乱问题
+        val roiReadingText = buildReadingOrderText(roiLines)
+        val fullReadingText = buildReadingOrderText(allLines)
+
+        val roiAllNumbers = NumberParser.parseAll(roiReadingText, config)
+        if (roiAllNumbers.size >= 2) {
+            return FrameEvaluation(roiAllNumbers, ParseOutcome.Empty)
+        }
+
+        val centerSortedBlocks = visionText.textBlocks
+            .filter { block ->
+                val box = block.boundingBox ?: return@filter true
+                box.centerY() in minY..maxY
+            }
+            .sortedBy { block ->
+                val cy = block.boundingBox?.centerY() ?: targetCenterY
+                kotlin.math.abs(cy - targetCenterY)
+            }
+
+        val centerOutcome = pickBestOutcomeFromBlocks(centerSortedBlocks.map { it.text }, config)
+        val roiOutcome = NumberParser.analyze(roiReadingText, config)
+        val fullOutcome = NumberParser.analyze(fullReadingText, config)
+
+        val bestOutcome = when {
+            roiOutcome is ParseOutcome.Success && roiOutcome.number.hasExtension -> roiOutcome
+            centerOutcome is ParseOutcome.Success && centerOutcome.number.hasExtension -> centerOutcome
+            fullOutcome is ParseOutcome.Success && fullOutcome.number.hasExtension -> fullOutcome
+            roiOutcome is ParseOutcome.Diagnostic && roiOutcome.fallbackCandidate?.hasExtension == true -> roiOutcome
+            fullOutcome is ParseOutcome.Diagnostic && fullOutcome.fallbackCandidate?.hasExtension == true -> fullOutcome
+            centerOutcome is ParseOutcome.Success -> centerOutcome
+            roiOutcome is ParseOutcome.Success -> roiOutcome
+            fullOutcome is ParseOutcome.Success -> fullOutcome
+            roiOutcome is ParseOutcome.Diagnostic -> roiOutcome
+            else -> fullOutcome
+        }
+
+        val highlightRect = if (bestOutcome is ParseOutcome.Success && uprightWidth > 0 && uprightHeight > 0) {
+            findHighlightRectForNumber(allLines, bestOutcome.number, uprightWidth, uprightHeight)
+        } else {
+            null
+        }
+        return FrameEvaluation(emptyList(), bestOutcome, highlightRect)
+    }
+
+    private fun findHighlightRectForNumber(
+        lines: List<Text.Line>,
+        number: ParsedNumber,
+        imgW: Int,
+        imgH: Int
+    ): RectF? {
+        val phoneTail = number.phone.takeLast(6)
+        val ext = number.ext
+        val matchedBoxes = lines.mapNotNull { line ->
+            val digitsOnly = line.text.filter { it.isDigit() }
+            val matchPhone = digitsOnly.contains(phoneTail)
+            val matchExt = ext != null && digitsOnly.contains(ext)
+            if (matchPhone || matchExt) line.boundingBox else null
+        }
+        if (matchedBoxes.isEmpty()) return null
+        val unionLeft = matchedBoxes.minOf { it.left }.toFloat() / imgW
+        val unionTop = matchedBoxes.minOf { it.top }.toFloat() / imgH
+        val unionRight = matchedBoxes.maxOf { it.right }.toFloat() / imgW
+        val unionBottom = matchedBoxes.maxOf { it.bottom }.toFloat() / imgH
+        return RectF(
+            unionLeft.coerceIn(0f, 1f),
+            unionTop.coerceIn(0f, 1f),
+            unionRight.coerceIn(0f, 1f),
+            unionBottom.coerceIn(0f, 1f)
+        )
+    }
+
+    private fun extractAllLines(visionText: Text): List<Text.Line> {
+        val lines = ArrayList<Text.Line>()
+        for (block in visionText.textBlocks) {
+            lines.addAll(block.lines)
+        }
+        return lines
+    }
+
+    /**
+     * 按几何坐标把 OCR 行严格排成自然阅读顺序：
+     * 垂直中心差小于平均行高 50% 的归为同一行（按 left 从左到右），不同行按 top 从上到下。
+     */
+    private fun buildReadingOrderText(lines: List<Text.Line>): String {
+        if (lines.isEmpty()) return ""
+        val validLines = lines.sortedBy { it.boundingBox?.top ?: 0 }
+        val avgHeight = validLines
+            .mapNotNull { it.boundingBox?.height()?.takeIf { h -> h > 0 } }
+            .average()
+            .takeIf { !it.isNaN() && it > 0.0 } ?: 32.0
+        val sameRowThreshold = avgHeight * 0.5
+
+        val rows = mutableListOf<MutableList<Text.Line>>()
+        for (line in validLines) {
+            val cy = line.boundingBox?.centerY()?.toDouble()
+            val targetRow = if (cy != null) {
+                rows.firstOrNull { row ->
+                    val refCy = row.first().boundingBox?.centerY()?.toDouble() ?: return@firstOrNull false
+                    kotlin.math.abs(cy - refCy) <= sameRowThreshold
+                }
+            } else {
+                null
+            }
+            if (targetRow != null) {
+                targetRow.add(line)
+            } else {
+                rows.add(mutableListOf(line))
+            }
+        }
+
+        return rows
+            .sortedBy { row -> row.minOf { it.boundingBox?.top ?: 0 } }
+            .joinToString("\n") { row ->
+                row.sortedBy { it.boundingBox?.left ?: 0 }
+                    .joinToString(" ") { it.text }
+            }
+    }
+
+    private fun chooseBetterOutcome(first: ParseOutcome, second: ParseOutcome): ParseOutcome {
+        return when {
+            second is ParseOutcome.Success && second.number.hasExtension -> second
+            first is ParseOutcome.Success && first.number.hasExtension -> first
+            second is ParseOutcome.Success -> second
+            first is ParseOutcome.Success -> first
+            second is ParseOutcome.Diagnostic && second.fallbackCandidate != null -> second
+            first is ParseOutcome.Diagnostic && first.fallbackCandidate != null -> first
+            second is ParseOutcome.Diagnostic -> second
+            else -> first
+        }
+    }
+
+    private fun dispatchSingleOutcome(outcome: ParseOutcome, highlightRect: RectF? = null) {
+        when (outcome) {
+            is ParseOutcome.Success -> onCandidateDetected(outcome.number, highlightRect)
+            is ParseOutcome.Diagnostic -> onDiagnosticHint(
+                reason = outcome.reason,
+                fallback = outcome.fallbackCandidate
+            )
+            is ParseOutcome.Empty -> onDiagnosticHint(reason = null, fallback = null)
+        }
     }
 
     /**
@@ -886,8 +1073,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun onCandidateDetected(candidate: ParsedNumber) {
+    private fun onCandidateDetected(candidate: ParsedNumber, highlightRect: RectF? = null) {
         val now = System.currentTimeMillis()
+        // 6 帧滑动窗口投票：允许热敏模糊纸张中间夹杂 1~2 帧偶发错读，不重置全部进度
+        recentHitsWindow.addLast(candidate)
+        while (recentHitsWindow.size > VOTE_WINDOW_SIZE) {
+            recentHitsWindow.removeFirst()
+        }
+        val windowVotes = recentHitsWindow.count { it == candidate }
+
         if (candidate == lastCandidate) {
             consecutiveHits++
         } else {
@@ -896,9 +1090,9 @@ class MainActivity : AppCompatActivity() {
             plainPhoneFirstSeenMs = if (!candidate.hasExtension) now else 0L
         }
 
-        // 带分机号 2 帧即锁定；普通手机号需持续稳定 1.1 秒且至少 5 帧无分机号才自动锁定
+        // 带分机号：最近 6 帧累计出现 2 次即锁定；普通手机号：累计 4 次且稳定满 1.1 秒才自动锁定
         val readyToLock = if (candidate.hasExtension) {
-            consecutiveHits >= 2
+            windowVotes >= 2
         } else {
             fallbackDialCandidate = candidate
             if (now - lastDiagnosticTimeMs >= 300L) {
@@ -906,7 +1100,7 @@ class MainActivity : AppCompatActivity() {
                 currentDiagnostic = "已识别主号 ${candidate.phone}，等待确认有无分机（可直接点拨打）"
                 runOnUiThread { if (!isLocked) updateResultUi() }
             }
-            consecutiveHits >= 5 && (now - plainPhoneFirstSeenMs) >= PLAIN_PHONE_CONFIRM_MS
+            windowVotes >= 4 && (now - plainPhoneFirstSeenMs) >= PLAIN_PHONE_CONFIRM_MS
         }
 
         if (readyToLock && !isLocked) {
@@ -914,8 +1108,8 @@ class MainActivity : AppCompatActivity() {
             lockedNumber = candidate
             fallbackDialCandidate = null
             currentDiagnostic = null
+            recentHitsWindow.clear()
 
-            val now = System.currentTimeMillis()
             val lastDialTime = historyStore.findLastDialTimestamp(candidate)
             val elapsedMs = if (lastDialTime != null) now - lastDialTime else null
             val isRecentRepeat = elapsedMs != null && elapsedMs < REPEAT_COOLDOWN_MS
@@ -927,6 +1121,7 @@ class MainActivity : AppCompatActivity() {
                     lockedDuplicateAgoText = agoText
                     vibrateDoubleWarning()
                     binding.scanOverlay.setState(ScanState.DUPLICATE_WARNING)
+                    binding.scanOverlay.setHighlightRect(highlightRect)
                     updateResultUi()
                     updateLastDialedBanner()
                     showRepeatConfirmDialog(candidate, agoText)
@@ -935,6 +1130,7 @@ class MainActivity : AppCompatActivity() {
                     lockedDuplicateAgoText = null
                     vibrateShort()
                     binding.scanOverlay.setState(ScanState.LOCKED)
+                    binding.scanOverlay.setHighlightRect(highlightRect)
                     updateResultUi()
                     updateLastDialedBanner()
                     if (autoDialEnabled) {
@@ -1033,6 +1229,7 @@ class MainActivity : AppCompatActivity() {
         currentDiagnostic = null
         lastCandidate = null
         consecutiveHits = 0
+        recentHitsWindow.clear()
         lastMultiCandidates = emptyList()
         consecutiveMultiHits = 0
         plainPhoneFirstSeenMs = 0L

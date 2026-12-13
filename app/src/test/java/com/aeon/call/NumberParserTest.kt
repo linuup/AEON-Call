@@ -21,6 +21,40 @@ class NumberParserTest {
     }
 
     @Test
+    fun parseRealAeonReceiptWithMultilineFourDigitExt() {
+        val receipt = """
+            门店名称: 永旺经开店
+            订单编号: 3711495015077229
+            总件数: 2 实付: 82.50
+            黄**
+            186****3373
+            客户隐私号:13072704676转
+            2049
+        """.trimIndent()
+        val result = NumberParser.parse(receipt)
+        assertEquals(NumberParser.ParsedNumber("13072704676", "2049", true), result)
+        assertEquals(
+            "tel:13072704676,,2049%23",
+            result?.toTelUriString(NumberParser.DialMode.AUTO_4S)
+        )
+    }
+
+    @Test
+    fun fixThermalBrokenNeedleConfusableLetters() {
+        val result = NumberParser.parse("客户隐私号:13O72704676转\n2O49")
+        assertEquals(NumberParser.ParsedNumber("13072704676", "2049", true), result)
+    }
+
+    @Test
+    fun ignoreMaskedPhoneNumberEvenBelowPrivacyNumber() {
+        val outcome = NumberParser.analyze("客户隐私号:13072704676转\n185****3373")
+        assertTrue(outcome is ParseOutcome.Diagnostic)
+        val diag = outcome as ParseOutcome.Diagnostic
+        assertEquals("13072704676", diag.fallbackCandidate?.phone)
+        assertNull(diag.fallbackCandidate?.ext)
+    }
+
+    @Test
     fun parseAutoDigitsPrioritizesExtensionOverPlainPhone() {
         val config = ExtConfig(digits = 0, appendHash = true)
         val res1 = NumberParser.parse("13800138000 1234", config)
@@ -92,7 +126,7 @@ class NumberParserTest {
     @Test
     fun parseAllExtractsTwoLinesOfNumbersWithoutDuplicates() {
         val text = "收件人 13800138000 转 123#\n备用电话 13912345678"
-        val list = NumberParser.parseAll(text, ExtConfig(digits = 3, appendHash = true))
+        val list = NumberParser.parseAll(text, ExtConfig(digits = 0, appendHash = true))
         assertEquals(2, list.size)
         assertEquals(NumberParser.ParsedNumber("13800138000", "123", true), list[0])
         assertEquals(NumberParser.ParsedNumber("13912345678", null, true), list[1])
@@ -101,7 +135,7 @@ class NumberParserTest {
     @Test
     fun parseAllExtractsTwoDifferentExtensionsOnSamePhone() {
         val text = "13800138000 转 123#\n13800138000 转 456#"
-        val list = NumberParser.parseAll(text, ExtConfig(digits = 3, appendHash = true))
+        val list = NumberParser.parseAll(text, ExtConfig(digits = 0, appendHash = true))
         assertEquals(2, list.size)
         assertEquals("123", list[0].ext)
         assertEquals("456", list[1].ext)

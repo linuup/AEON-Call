@@ -4,15 +4,15 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
 
 /**
- * 自适应全屏与小窗的工业风格扫描框遮罩：
- * 根据顶栏与底栏的实际边界，将扫描框精准居中在相机可视区域正中。
+ * 方案 A：全屏 100% 明亮无遮罩纯净取景覆盖层。
+ * - 去掉暗色遮罩与死框，小窗和全屏下相机画面完全通透；
+ * - 扫描中仅在可视区顶部显示极轻提示胶囊 + 画面中心微弱十字参考点；
+ * - 识别锁定后在号码实际位置绘制精致的动态高亮圆角框（所见即所得）。
  */
 class ScanOverlayView @JvmOverloads constructor(
     context: Context,
@@ -26,65 +26,71 @@ class ScanOverlayView @JvmOverloads constructor(
         DUPLICATE_WARNING
     }
 
-    private val maskPaint = Paint().apply {
-        color = Color.parseColor("#7A000000")
-        style = Paint.Style.FILL
-    }
-
-    private val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-    }
-
-    private val thinBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val crosshairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#66FFFFFF")
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f
-    }
-
-    private val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#22C55E")
-        style = Paint.Style.STROKE
-        strokeWidth = 8f
+        strokeWidth = 3f
         strokeCap = Paint.Cap.ROUND
     }
 
+    private val highlightFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#2EE11D9E")
+        style = Paint.Style.FILL
+    }
+
+    private val highlightStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#E11D9E")
+        style = Paint.Style.STROKE
+        strokeWidth = 6f
+    }
+
     private val hintBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#EBFFFFFF")
+        color = Color.parseColor("#D9FFFFFF")
         style = Paint.Style.FILL
     }
 
     private val hintTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#0F172A")
-        textSize = 30f
+        textSize = 28f
         textAlign = Paint.Align.CENTER
     }
 
-    private val boxRect = RectF()
     private val pillRect = RectF()
+    private val drawHighlightRect = RectF()
+    private var normalizedHighlightRect: RectF? = null
     private var currentState = ScanState.SCANNING
 
     private var visibleTopPx = 0f
     private var visibleBottomPx = 0f
 
-    init {
-        setLayerType(LAYER_TYPE_HARDWARE, null)
-    }
-
     fun setState(state: ScanState) {
         if (currentState != state) {
             currentState = state
-            cornerPaint.color = when (state) {
-                ScanState.SCANNING -> Color.parseColor("#22C55E")
-                ScanState.LOCKED -> Color.parseColor("#E11D9E")
-                ScanState.DUPLICATE_WARNING -> Color.parseColor("#F59E0B")
+            when (state) {
+                ScanState.SCANNING -> {
+                    normalizedHighlightRect = null
+                }
+                ScanState.LOCKED -> {
+                    highlightFillPaint.color = Color.parseColor("#2EE11D9E")
+                    highlightStrokePaint.color = Color.parseColor("#E11D9E")
+                }
+                ScanState.DUPLICATE_WARNING -> {
+                    highlightFillPaint.color = Color.parseColor("#33F59E0B")
+                    highlightStrokePaint.color = Color.parseColor("#F59E0B")
+                }
             }
             invalidate()
         }
     }
 
     /**
-     * 传入顶栏下沿与底栏上沿坐标，确保扫描框在全屏与小窗下都精准居中。
+     * 设置识别到号码的归一化屏幕坐标（0f..1f），在画面上动态高亮圈出。
      */
+    fun setHighlightRect(normRect: RectF?) {
+        normalizedHighlightRect = normRect?.let { RectF(it) }
+        invalidate()
+    }
+
     fun updateVisibleRegion(topPx: Int, bottomPx: Int) {
         val newTop = topPx.toFloat()
         val newBottom = bottomPx.toFloat()
@@ -95,11 +101,10 @@ class ScanOverlayView @JvmOverloads constructor(
         }
     }
 
-    /** 返回扫描框中心点在 View 高度中的归一化比例（0f..1f），供相机中心对焦与 OCR 中心优先使用 */
     fun getScanCenterYRatio(): Float {
-        if (height <= 0) return 0.38f
-        val topBound = if (visibleTopPx > 0f) visibleTopPx else height * 0.10f
-        val bottomBound = if (visibleBottomPx > topBound) visibleBottomPx else height * 0.72f
+        if (height <= 0) return 0.42f
+        val topBound = if (visibleTopPx > 0f) visibleTopPx else height * 0.08f
+        val bottomBound = if (visibleBottomPx > topBound) visibleBottomPx else height * 0.76f
         val centerY = (topBound + bottomBound) / 2f
         return (centerY / height.toFloat()).coerceIn(0.20f, 0.75f)
     }
@@ -110,52 +115,44 @@ class ScanOverlayView @JvmOverloads constructor(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val topBound = if (visibleTopPx > 0f) visibleTopPx else h * 0.10f
-        val bottomBound = if (visibleBottomPx > topBound + 80f) visibleBottomPx else h * 0.72f
-        val availH = (bottomBound - topBound).coerceAtLeast(100f)
+        val topBound = if (visibleTopPx > 0f) visibleTopPx else h * 0.08f
+        val bottomBound = if (visibleBottomPx > topBound + 60f) visibleBottomPx else h * 0.76f
+        val availH = (bottomBound - topBound).coerceAtLeast(80f)
 
-        val isCompactWindow = availH < h * 0.48f || availH < 460f
-        val boxWidth = w * 0.88f
-        val boxHeight = (availH * (if (isCompactWindow) 0.44f else 0.30f))
-            .coerceIn(110f, 320f)
-            .coerceAtMost(availH * 0.62f)
+        // 1. 扫描中：在中心画极轻淡十字参考点，完全不挡视线
+        if (currentState == ScanState.SCANNING) {
+            val cx = w / 2f
+            val cy = topBound + availH / 2f
+            val arm = 18f
+            canvas.drawLine(cx - arm, cy, cx + arm, cy, crosshairPaint)
+            canvas.drawLine(cx, cy - arm, cx, cy + arm, crosshairPaint)
+        }
 
-        val left = (w - boxWidth) / 2f
-        val centerY = topBound + availH * 0.50f
-        val top = (centerY - boxHeight / 2f).coerceAtLeast(topBound + 12f)
-        val right = left + boxWidth
-        val bottom = (top + boxHeight).coerceAtMost(bottomBound - 12f)
-        boxRect.set(left, top, right, bottom)
+        // 2. 识别锁定/重复提醒：在号码实际位置绘制动态圆角高亮框
+        normalizedHighlightRect?.let { norm ->
+            val pad = 16f
+            drawHighlightRect.set(
+                (norm.left * w - pad).coerceAtLeast(8f),
+                (norm.top * h - pad).coerceAtLeast(topBound + 4f),
+                (norm.right * w + pad).coerceAtMost(w - 8f),
+                (norm.bottom * h + pad).coerceAtMost(bottomBound - 4f)
+            )
+            if (drawHighlightRect.width() > 20f && drawHighlightRect.height() > 12f) {
+                canvas.drawRoundRect(drawHighlightRect, 14f, 14f, highlightFillPaint)
+                canvas.drawRoundRect(drawHighlightRect, 14f, 14f, highlightStrokePaint)
+            }
+        }
 
-        // 绘制暗色遮罩与圆角挖空扫描区
-        canvas.drawRect(0f, 0f, w, h, maskPaint)
-        canvas.drawRoundRect(boxRect, 20f, 20f, clearPaint)
-        canvas.drawRoundRect(boxRect, 20f, 20f, thinBorderPaint)
-
-        // 绘制四角加粗 L 型瞄准角标
-        val cornerLen = (boxHeight * 0.24f).coerceIn(24f, 44f)
-        canvas.drawLine(left, top + cornerLen, left, top, cornerPaint)
-        canvas.drawLine(left, top, left + cornerLen, top, cornerPaint)
-
-        canvas.drawLine(right - cornerLen, top, right, top, cornerPaint)
-        canvas.drawLine(right, top, right, top + cornerLen, cornerPaint)
-
-        canvas.drawLine(left, bottom - cornerLen, left, bottom, cornerPaint)
-        canvas.drawLine(left, bottom, left + cornerLen, bottom, cornerPaint)
-
-        canvas.drawLine(right - cornerLen, bottom, right, bottom, cornerPaint)
-        canvas.drawLine(right, bottom - cornerLen, right, bottom, cornerPaint)
-
-        // 只有在框上方留有足够空间时才画提示胶囊，避免在小窗里挡住相机
-        val spaceAbove = top - topBound
-        if (spaceAbove >= 62f) {
-            hintTextPaint.textSize = if (isCompactWindow) 24f else 30f
+        // 3. 顶栏下方极轻小提示胶囊（仅空间足够时绘制）
+        if (currentState == ScanState.SCANNING && availH >= 180f) {
+            val isCompact = availH < 420f
+            hintTextPaint.textSize = if (isCompact) 22f else 26f
             val hintText = context.getString(R.string.hint_align_number)
             val textWidth = hintTextPaint.measureText(hintText)
-            val padH = if (isCompactWindow) 20f else 28f
-            val pillH = if (isCompactWindow) 44f else 54f
-            val pillBottom = top - 14f
-            val pillTop = (pillBottom - pillH).coerceAtLeast(topBound + 6f)
+            val padH = if (isCompact) 18f else 24f
+            val pillH = if (isCompact) 38f else 46f
+            val pillTop = topBound + 10f
+            val pillBottom = pillTop + pillH
             pillRect.set(
                 (w / 2f - textWidth / 2f - padH).coerceAtLeast(12f),
                 pillTop,
