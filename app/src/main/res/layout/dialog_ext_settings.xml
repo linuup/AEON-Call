@@ -128,4 +128,14 @@
             android:text="@string/mode_wait" />
     </com.google.android.material.chip.ChipGroup>
 
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switchPreferDialerOnly"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:checked="false"
+        android:text="仅跳转系统拨号盘（双卡/真我/OPPO最稳）"
+        android:textColor="@color/text_primary"
+        android:textSize="13sp" />
+
 </LinearLayout>

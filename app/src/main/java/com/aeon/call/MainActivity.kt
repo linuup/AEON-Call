@@ -2,6 +2,8 @@ package com.aeon.call
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,6 +18,7 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import android.util.Size
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -66,8 +69,8 @@ class MainActivity : AppCompatActivity() {
         private const val REPEAT_COOLDOWN_MS = 60 * 1000L
         // 挂断返回/二次打开后防误扫缓冲时间（毫秒）
         private const val RESUME_BUFFER_MS = 800L
-        // 发起拨号后延迟退到后台的时间（毫秒），确保系统通话界面已正常接管
-        private const val MINIMIZE_AFTER_DIAL_DELAY_MS = 180L
+        // 直拨静默拦截检测超时（毫秒）：若超过该时间未离开前台，自动降级为跳转系统拨号盘
+        private const val CALL_FALLBACK_TIMEOUT_MS = 650L
         // OCR 分析帧间隔节流（毫秒），降低发热耗电同时保持流畅
         private const val ANALYZE_INTERVAL_MS = 150L
         // 诊断提示刷新防抖间隔（毫秒），防止画面微动导致文字频繁闪烁
@@ -113,10 +116,45 @@ class MainActivity : AppCompatActivity() {
     private var activeRepeatBannerNumber: ParsedNumber? = null
 
     private var justDialed = false
+    private var pendingDirectCallCheck = false
+    private var minimizeOnStop = false
+    private var pendingCallNumber: ParsedNumber? = null
+    private var pendingCallMode: DialMode = DialMode.AUTO_4S
+    private var silentBlockCount = 0
+    private var preferDialerOnly = false
     private var lastDialBannerDismissed = false
     private var historySheet: BottomSheetDialog? = null
     private var multiNumberSheet: BottomSheetDialog? = null
     private var toneGenerator: ToneGenerator? = null
+
+    private val callFallbackRunnable = Runnable {
+        if (pendingDirectCallCheck && !isFinishing) {
+            pendingDirectCallCheck = false
+            minimizeOnStop = false
+            val target = pendingCallNumber
+            val mode = pendingCallMode
+            pendingCallNumber = null
+            if (target != null) {
+                silentBlockCount++
+                if (silentBlockCount >= 2 && !preferDialerOnly) {
+                    preferDialerOnly = true
+                    prefs.edit().putBoolean("prefer_dialer_only", true).apply()
+                    Toast.makeText(
+                        this,
+                        "检测到当前系统限制直拨分机，已自动切换为跳转拨号盘模式",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "系统限制直拨分机，已自动为您填入拨号盘",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                launchSystemDialerWithFallback(target, mode)
+            }
+        }
+    }
 
     private var currentMode: DialMode = DialMode.AUTO_4S
     private var extConfig: ExtConfig = ExtConfig(digits = 0, appendHash = true)
@@ -130,8 +168,27 @@ class MainActivity : AppCompatActivity() {
         if (result[Manifest.permission.CAMERA] == true) {
             startCamera()
         } else {
-            Toast.makeText(this, "需要相机权限才能扫描号码", Toast.LENGTH_LONG).show()
+            showCameraPermissionGuideDialog()
         }
+    }
+
+    private fun showCameraPermissionGuideDialog() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("需要相机权限")
+            .setMessage("AEON-Call 需要使用摄像头离线识别小票与面单上的号码。请在系统设置中开启相机权限。")
+            .setNegativeButton("暂不开启", null)
+            .setPositiveButton("去设置开启") { _, _ ->
+                try {
+                    val intent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", packageName, null)
+                    )
+                    startActivity(intent)
+                } catch (_: Exception) {
+                    Toast.makeText(this, "请在系统设置中手动开启相机权限", Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -163,9 +220,11 @@ class MainActivity : AppCompatActivity() {
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, insets ->
             val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val safeTop = maxOf(sysBars.top, cutout.top)
             binding.topBar.setPadding(
                 binding.topBar.paddingLeft,
-                baseTopPad + sysBars.top,
+                baseTopPad + safeTop,
                 binding.topBar.paddingRight,
                 binding.topBar.paddingBottom
             )
@@ -207,6 +266,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        minimizeOnStop = false
         updateHistoryButtonBadge()
         if (justDialed) {
             justDialed = false
@@ -215,12 +275,44 @@ class MainActivity : AppCompatActivity() {
         updateLastDialedBanner()
         if (!isIdlePaused) {
             resetIdleTimer()
+            val hasCameraPerm = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+            if (camera == null && hasCameraPerm) {
+                startCamera()
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // 小窗或双卡选卡弹窗弹出时会立即失去窗口焦点，说明系统已响应，取消降级定时器
+        if (!hasFocus && pendingDirectCallCheck) {
+            pendingDirectCallCheck = false
+            pendingCallNumber = null
+            idleHandler.removeCallbacks(callFallbackRunnable)
         }
     }
 
     override fun onPause() {
         super.onPause()
         idleHandler.removeCallbacks(idlePauseRunnable)
+        // 成功切离前台：说明系统拨号/选卡界面已正常拉起，取消静默拦截降级定时器
+        if (pendingDirectCallCheck) {
+            pendingDirectCallCheck = false
+            pendingCallNumber = null
+            idleHandler.removeCallbacks(callFallbackRunnable)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // 仅在系统通话界面已完全覆盖前台后才安全退后台，绝不抢在双卡选卡弹窗前打断
+        if (minimizeOnStop) {
+            minimizeOnStop = false
+            moveTaskToBack(true)
+        }
     }
 
     override fun onUserInteraction() {
@@ -233,6 +325,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         idleHandler.removeCallbacks(idlePauseRunnable)
+        idleHandler.removeCallbacks(callFallbackRunnable)
         historySheet?.dismiss()
         multiNumberSheet?.dismiss()
         toneGenerator?.release()
@@ -249,6 +342,7 @@ class MainActivity : AppCompatActivity() {
         // 默认 0（不限 2~6 位），开箱同时兼容 3 位与 4 位分机号
         val savedDigits = prefs.getInt("ext_digits", 0)
         val savedHash = prefs.getBoolean("ext_append_hash", true)
+        preferDialerOnly = prefs.getBoolean("prefer_dialer_only", false)
         extConfig = ExtConfig(digits = savedDigits, appendHash = savedHash)
     }
 
@@ -335,7 +429,7 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle("关于 AEON-Call")
             .setMessage(
-                "版本：v2.3.2\n" +
+                "版本：v2.3.3\n" +
                     "作者：Leo\n" +
                     "GitHub：$authorUrl\n\n" +
                     "离线实物扫码分机拨号工具"
@@ -379,6 +473,7 @@ class MainActivity : AppCompatActivity() {
             DialMode.AUTO_6S -> dialogBinding.chip6s.isChecked = true
             DialMode.WAIT_CONFIRM -> dialogBinding.chipWait.isChecked = true
         }
+        dialogBinding.switchPreferDialerOnly.isChecked = preferDialerOnly
 
         MaterialAlertDialogBuilder(this)
             .setTitle("分机与拨号设置")
@@ -401,12 +496,18 @@ class MainActivity : AppCompatActivity() {
                     R.id.chipWait -> DialMode.WAIT_CONFIRM
                     else -> DialMode.AUTO_4S
                 }
+                val dialerOnly = dialogBinding.switchPreferDialerOnly.isChecked
                 extConfig = ExtConfig(digits = digits, appendHash = appendHash)
                 currentMode = mode
+                preferDialerOnly = dialerOnly
+                if (!dialerOnly) {
+                    silentBlockCount = 0
+                }
                 prefs.edit()
                     .putInt("ext_digits", digits)
                     .putBoolean("ext_append_hash", appendHash)
                     .putString("dial_mode", mode.name)
+                    .putBoolean("prefer_dialer_only", dialerOnly)
                     .apply()
                 updateExtConfigButton()
                 lockedNumber = lockedNumber?.copy(appendHash = appendHash)
@@ -1328,12 +1429,43 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * 构造跨品牌兼容的 tel: URI：保留 , ; + * 原样，严格将 # 编码为 %23 防止截断。
+     */
+    private fun buildCompatibleTelUri(number: ParsedNumber, mode: DialMode): Uri {
+        val readable = number.dialReadable(mode)
+        return Uri.parse("tel:" + Uri.encode(readable, ",;+*"))
+    }
+
+    /**
      * 仅跳转到系统原生拨号盘并填入号码，方便用户自行修改个别数字后再拨打。
      */
     private fun openInSystemDialer(number: ParsedNumber, mode: DialMode = currentMode) {
-        val uri = Uri.parse(number.toTelUriString(mode))
+        launchSystemDialerWithFallback(number, mode)
+    }
+
+    /**
+     * 拉起系统拨号盘（带多重兜底：若极少数魔改 ROM 拒绝带分机的 tel: URI，则自动复制号码并拉起空拨号盘）。
+     */
+    private fun launchSystemDialerWithFallback(number: ParsedNumber, mode: DialMode) {
+        val uri = buildCompatibleTelUri(number, mode)
         try {
-            startActivity(Intent(Intent.ACTION_DIAL, uri))
+            val dialIntent = Intent(Intent.ACTION_DIAL, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(dialIntent)
+            return
+        } catch (_: Exception) {
+            // 降级尝试不带分机特殊符号的纯主号或空拨号盘 + 剪贴板
+        }
+
+        val readable = number.dialReadable(mode)
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("AEON-Call", readable))
+            startActivity(Intent(Intent.ACTION_DIAL).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            Toast.makeText(this, "已复制 $readable，请在拨号盘粘贴拨打", Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
             Toast.makeText(this, "无法打开系统拨号盘：${e.localizedMessage}", Toast.LENGTH_LONG).show()
         }
@@ -1344,36 +1476,42 @@ class MainActivity : AppCompatActivity() {
         lastDialBannerDismissed = false
         updateHistoryButtonBadge()
         justDialed = true
+        idleHandler.removeCallbacks(callFallbackRunnable)
 
-        val uri = Uri.parse(number.toTelUriString(mode))
+        // 拨打后立即清空当前扫描状态，避免二次打开还停留在上一个号码
+        resetScan(bufferMs = RESUME_BUFFER_MS)
+
         val hasCallPermission = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
 
-        val primaryAction = if (hasCallPermission) Intent.ACTION_CALL else Intent.ACTION_DIAL
-        var started = false
-        try {
-            startActivity(Intent(primaryAction, uri))
-            started = true
-        } catch (_: Exception) {
-            // 如果直接呼出被系统权限策略拦截，自动降级为拉起系统拨号盘，确保一定能拨打
-            try {
-                startActivity(Intent(Intent.ACTION_DIAL, uri))
-                started = true
-            } catch (e: Exception) {
-                justDialed = false
-                Toast.makeText(this, "拨号失败：${e.localizedMessage}", Toast.LENGTH_LONG).show()
-            }
+        // 1. 用户开启“仅跳转拨号盘”或无直接通话权限：直接稳定跳转系统拨号盘（双卡/ColorOS/realme UI 100% 兼容）
+        if (preferDialerOnly || !hasCallPermission) {
+            minimizeOnStop = false
+            launchSystemDialerWithFallback(number, mode)
+            return
         }
 
-        if (started) {
-            // 拨打后立即清空当前扫描状态，避免二次打开还停留在上一个号码
-            resetScan(bufferMs = RESUME_BUFFER_MS)
-            // 延迟 180ms 自动最小化退到后台，通话结束不挡屏幕
-            binding.root.postDelayed({
-                moveTaskToBack(true)
-            }, MINIMIZE_AFTER_DIAL_DELAY_MS)
+        // 2. 智能直拨模式：尝试 ACTION_CALL，并启动 650ms 静默拦截检测
+        val uri = buildCompatibleTelUri(number, mode)
+        pendingDirectCallCheck = true
+        pendingCallNumber = number
+        pendingCallMode = mode
+        minimizeOnStop = true
+
+        try {
+            val callIntent = Intent(Intent.ACTION_CALL, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(callIntent)
+            // 若 650ms 内未触发 onPause()/失焦，说明被 realme UI / ColorOS 等安全策略静默拦截，自动降级跳拨号盘
+            idleHandler.postDelayed(callFallbackRunnable, CALL_FALLBACK_TIMEOUT_MS)
+        } catch (_: Exception) {
+            pendingDirectCallCheck = false
+            pendingCallNumber = null
+            minimizeOnStop = false
+            launchSystemDialerWithFallback(number, mode)
         }
     }
 
@@ -1388,23 +1526,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun vibrateShort() {
-        val vibrator = getVibrator()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(VibrationEffect.createOneShot(60, VibrationEffect.DEFAULT_AMPLITUDE))
-        } else {
-            @Suppress("DEPRECATION")
-            vibrator.vibrate(60)
+        try {
+            val vibrator = getVibrator()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(60, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(60)
+            }
+        } catch (_: Exception) {
+            // 兼容无震动马达设备
         }
     }
 
     private fun vibrateDoubleWarning() {
-        val vibrator = getVibrator()
-        val pattern = longArrayOf(0, 70, 80, 70)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
-        } else {
-            @Suppress("DEPRECATION")
-            vibrator.vibrate(pattern, -1)
+        try {
+            val vibrator = getVibrator()
+            val pattern = longArrayOf(0, 70, 80, 70)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(pattern, -1)
+            }
+        } catch (_: Exception) {
+            // 兼容无震动马达设备
         }
     }
 }
